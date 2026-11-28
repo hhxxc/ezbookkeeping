@@ -1599,6 +1599,21 @@ struct TransactionsView: View {
         }
         return f.string(from: d)
     }
+
+    /// 行内短日期（金额排序平铺时用）：今天/昨天，当年省年份
+    static func shortDayLabel(_ d: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return "今天" }
+        if cal.isDateInYesterday(d) { return "昨天" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        if cal.component(.year, from: d) != cal.component(.year, from: Date()) {
+            f.dateFormat = "yyyy/M/d"
+        } else {
+            f.dateFormat = "M/d"
+        }
+        return f.string(from: d)
+    }
 }
 
 // MARK: - 滚动指示条隐藏（iOS 15 兼容）
@@ -1986,6 +2001,26 @@ struct BillListPageView: View {
 
 // MARK: - 区间详情页（对齐 Web：首页点「今天/昨天/…」→ 推入 /transaction/list?dateType=...）
 
+/// 区间详情页排序方式：默认时间倒序（按日分组）；金额排序改为**平铺**列表
+/// （日分组在金额序下没有意义，行内改用日期标签，见 TransactionRow.dateText）
+enum RangeDetailSort: String, CaseIterable {
+    case timeDesc
+    case amountDesc
+    case amountAsc
+
+    var sortBy: String { self == .timeDesc ? "time" : "amount" }
+    var sortOrder: String { self == .amountAsc ? "asc" : "desc" }
+    var isAmount: Bool { self != .timeDesc }
+
+    var title: String {
+        switch self {
+        case .timeDesc: return "时间倒序"
+        case .amountDesc: return "金额从高到低"
+        case .amountAsc: return "金额从低到高"
+        }
+    }
+}
+
 /// 区间详情页 VM：拉取单个区间的账单（list.json + min_time/max_time **毫秒级**时间过滤，
 /// 契约与主页面筛选分支一致）；删除直接转发主 VM（同步刷新主列表与区间汇总）
 @MainActor
@@ -2014,30 +2049,29 @@ final class RangeDetailViewModel: ObservableObject {
     @Published private(set) var isLoadingMore = false
     private var nextCursor: String?
 
+    /// 排序方式（导航栏菜单切换；金额排序会重新拉取并由服务端排序）
+    @Published private(set) var sort: RangeDetailSort = .timeDesc
+
+    /// 单页上限：与主列表一致（本月视图一般单页就装完）
+    private static let pageSize = 500
+    /// 金额排序页数上限：服务端 next_time_sequence_id 游标只适用于时间排序，
+    /// 金额序改用 page 偏移翻页，限 10 页（5000 条）防止大区间把整库拉进内存
+    private static let maxAmountPages = 10
+
     func load() async {
         isLoading = true
         error = nil
         do {
-            // list.json 的时间过滤是毫秒级时间序列 id（Unix 秒 × 1000）；
-            // range.end 为 23:59:59（秒），补足到 23:59:59.999
-            let start = Int64(context.range.start) * 1000
-            let end = Int64(context.range.end) * 1000 + 999
-            let page: TransactionPage = try await APIClient.shared.request(
-                "/api/v1/transactions/list.json",
-                query: [
-                    URLQueryItem(name: "count", value: "500"),
-                    URLQueryItem(name: "with_count", value: "true"),
-                    URLQueryItem(name: "min_time", value: "\(start)"),
-                    URLQueryItem(name: "max_time", value: "\(end)"),
-                    URLQueryItem(name: "sort_by", value: "time"),
-                    URLQueryItem(name: "sort_order", value: "desc")
-                ]
-            )
-            transactions = page.items
-            grouped = Self.groupByDay(transactions)
-            totalCount = page.totalCount
-            hasMore = page.nextTimeSequenceId != nil
-            nextCursor = page.nextTimeSequenceId
+            if sort.isAmount {
+                transactions = try await fetchAmountSorted()
+            } else {
+                let page = try await requestPage(page: 1, maxTime: rangeEndMillis)
+                transactions = page.items
+                totalCount = page.totalCount
+                hasMore = page.nextTimeSequenceId != nil
+                nextCursor = page.nextTimeSequenceId
+            }
+            applyGrouping()
             isLoading = false
         } catch {
             isLoading = false
@@ -2045,27 +2079,79 @@ final class RangeDetailViewModel: ObservableObject {
         }
     }
 
-    /// 游标续页：单页 500 条装不下的区间（如全年）滚动到底自动补全
+    /// 切换排序：时间序恢复按日分组，金额序重新拉取（服务端排序）
+    func applySort(_ newSort: RangeDetailSort) {
+        guard sort != newSort else { return }
+        sort = newSort
+        nextCursor = nil
+        hasMore = false
+        isLoadingMore = false
+        Task { await load() }
+    }
+
+    /// 区间右边界（毫秒序列 id）：range.end 为 23:59:59（秒），补足到 .999
+    private var rangeEndMillis: String { "\(Int64(context.range.end) * 1000 + 999)" }
+
+    /// 单页请求（list.json 的时间过滤是毫秒级时间序列 id）
+    private func requestPage(page: Int, maxTime: String, withCount: Bool = true) async throws -> TransactionPage {
+        var query: [URLQueryItem] = [
+            URLQueryItem(name: "count", value: "\(Self.pageSize)"),
+            URLQueryItem(name: "min_time", value: "\(Int64(context.range.start) * 1000)"),
+            URLQueryItem(name: "max_time", value: maxTime),
+            URLQueryItem(name: "sort_by", value: sort.sortBy),
+            URLQueryItem(name: "sort_order", value: sort.sortOrder)
+        ]
+        if withCount {
+            query.append(URLQueryItem(name: "with_count", value: "true"))
+        }
+        if page > 1 {
+            query.append(URLQueryItem(name: "page", value: "\(page)"))
+        }
+        return try await APIClient.shared.request("/api/v1/transactions/list.json", query: query)
+    }
+
+    /// 金额排序：服务端 next_time_sequence_id 游标只匹配时间序，这里按 page 偏移翻页补齐，
+    /// 最多 maxAmountPages 页；跨页重复（同金额无稳定次级排序）用 id 去重兜住
+    private func fetchAmountSorted() async throws -> [Transaction] {
+        var all: [Transaction] = []
+        var seen = Set<String>()
+        var pageIndex = 1
+        while pageIndex <= Self.maxAmountPages {
+            let page = try await requestPage(page: pageIndex, maxTime: rangeEndMillis, withCount: pageIndex == 1)
+            if pageIndex == 1 { totalCount = page.totalCount }
+            var added = 0
+            for tx in page.items where seen.insert(tx.id).inserted {
+                all.append(tx)
+                added += 1
+            }
+            if page.items.count < Self.pageSize { break }                       // 后端已无更多
+            if let total = totalCount, all.count >= total { break }             // 已拉齐
+            if added == 0 { break }                                            // 整页都是重复，收手
+            pageIndex += 1
+        }
+        hasMore = false
+        nextCursor = nil
+        return all
+    }
+
+    /// 始终按日分组：金额序不用于列表渲染，但分享卡片的日均/日合计仍需要日分组
+    /// （列表是否分日由 view 层按 sort 决定）
+    private func applyGrouping() {
+        grouped = Self.groupByDay(transactions)
+    }
+
+    /// 游标续页：单页 500 条装不下的区间（如全年）滚动到底自动补全（仅时间序）
     func loadMore() async {
-        guard hasMore, !isLoadingMore, !isLoading else { return }
+        guard !sort.isAmount, hasMore, !isLoadingMore, !isLoading else { return }
         guard let cursor = nextCursor else { return }
         isLoadingMore = true
         defer { isLoadingMore = false }
         do {
-            let page: TransactionPage = try await APIClient.shared.request(
-                "/api/v1/transactions/list.json",
-                query: [
-                    URLQueryItem(name: "count", value: "500"),
-                    URLQueryItem(name: "min_time", value: "\(Int64(context.range.start) * 1000)"),
-                    URLQueryItem(name: "max_time", value: cursor),
-                    URLQueryItem(name: "sort_by", value: "time"),
-                    URLQueryItem(name: "sort_order", value: "desc")
-                ]
-            )
+            let page = try await requestPage(page: 1, maxTime: cursor, withCount: false)
             let existing = Set(transactions.map { $0.id })
             let fresh = page.items.filter { !existing.contains($0.id) }
             transactions.append(contentsOf: fresh)
-            grouped = Self.groupByDay(transactions)
+            applyGrouping()
             if let total = page.totalCount { totalCount = total }
             hasMore = page.nextTimeSequenceId != nil && !fresh.isEmpty
             nextCursor = page.nextTimeSequenceId
@@ -2083,7 +2169,7 @@ final class RangeDetailViewModel: ObservableObject {
     func delete(_ tx: Transaction) async {
         await mainVM.delete(tx)
         transactions.removeAll { $0.id == tx.id }
-        grouped = Self.groupByDay(transactions)
+        applyGrouping()
     }
 
     func dayExpense(_ items: [Transaction]) -> Int64 {
@@ -2171,6 +2257,9 @@ struct RangeDetailView: View {
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                sortMenu
+            }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
                     shareImage = ReconciliationShareRenderer.render(vm: vm, mainVM: mainVM)
@@ -2280,54 +2369,107 @@ struct RangeDetailView: View {
         .padding(.bottom, 4)
     }
 
-    private var transactionList: some View {
-        List {
-            ForEach(vm.grouped, id: \.date) { group in
-                Section(header: dayHeader(group.date, items: group.items)) {
-                    ForEach(group.items) { tx in
-                        TransactionRow(tx: tx, lookup: mainVM.rowLookup)
-                            .contentShape(Rectangle())
-                            .onTapGesture { detail = tx }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    Task { await vm.delete(tx) }
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-                                Button {
-                                    editing = tx
-                                } label: {
-                                    Label("编辑", systemImage: "pencil")
-                                }
-                                .tint(Theme.brand)
-                                Button {
-                                    duplicating = tx
-                                } label: {
-                                    Label("复制", systemImage: "doc.on.doc")
-                                }
-                                .tint(.indigo)
-                            }
+    /// 排序菜单（导航栏右上）：时间倒序 / 金额两向，当前生效项带对勾
+    private var sortMenu: some View {
+        Menu {
+            ForEach(RangeDetailSort.allCases, id: \.self) { option in
+                Button {
+                    vm.applySort(option)
+                } label: {
+                    if vm.sort == option {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Text(option.title)
                     }
                 }
-                // 区间匹配超过单页 500 条：滚动到底自动续拉补全
-                if vm.hasMore {
-                    Section {
-                        HStack(spacing: 8) {
-                            Spacer()
-                            ProgressView()
-                            Text("正在加载更多…").font(.footnote).foregroundColor(.secondary)
-                            Spacer()
+            }
+        } label: {
+            Image(systemName: vm.sort.isAmount
+                    ? "arrow.up.arrow.down.circle.fill"
+                    : "arrow.up.arrow.down.circle")
+                .foregroundColor(vm.sort.isAmount ? Theme.brand : Color.accentColor)
+        }
+        .accessibilityLabel("排序")
+    }
+
+    /// 单行（含左滑操作）：时间序在日分组内；金额序平铺，行内补日期
+    private func row(_ tx: Transaction, showsDate: Bool) -> some View {
+        TransactionRow(
+            tx: tx,
+            lookup: mainVM.rowLookup,
+            dateText: showsDate ? TransactionsView.shortDayLabel(tx.date) : nil
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { detail = tx }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                Task { await vm.delete(tx) }
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            Button {
+                editing = tx
+            } label: {
+                Label("编辑", systemImage: "pencil")
+            }
+            .tint(Theme.brand)
+            Button {
+                duplicating = tx
+            } label: {
+                Label("复制", systemImage: "doc.on.doc")
+            }
+            .tint(.indigo)
+        }
+    }
+
+    private var transactionList: some View {
+        List {
+            if vm.sort.isAmount {
+                // 金额序：平铺（日分组在金额序下没有意义），日期落到行内
+                ForEach(vm.transactions) { tx in
+                    row(tx, showsDate: true)
+                }
+            } else {
+                ForEach(vm.grouped, id: \.date) { group in
+                    Section(header: dayHeader(group.date, items: group.items)) {
+                        ForEach(group.items) { tx in
+                            row(tx, showsDate: false)
                         }
+                    }
+                }
+            }
+
+            // 金额序受翻页上限截断时说明清楚，避免误以为就是全部
+            if vm.sort.isAmount, let total = vm.totalCount, total > vm.transactions.count {
+                Section {
+                    Text("共 \(total) 条，已按金额显示前 \(vm.transactions.count) 条")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                        .onAppear { Task { await vm.loadMore() } }
+                }
+            }
+
+            // 时间序匹配超过单页 500 条：滚动到底自动续拉补全（金额序没有可用游标）
+            if !vm.sort.isAmount, vm.hasMore {
+                Section {
+                    HStack(spacing: 8) {
+                        Spacer()
+                        ProgressView()
+                        Text("正在加载更多…").font(.footnote).foregroundColor(.secondary)
+                        Spacer()
                     }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .onAppear { Task { await vm.loadMore() } }
                 }
             }
         }
         .listStyle(.insetGrouped)
         .environment(\.defaultMinListRowHeight, 0)
         .refreshable { await vm.load() }
+        // 切换排序后重建列表，滚动位置回到顶部（否则停在原位置会像没排上）
+        .id(vm.sort)
     }
 
     /// 日分组头（与主列表同款式）
@@ -2357,6 +2499,8 @@ struct TransactionRow: View {
     let tx: Transaction
     /// 渲染查找快照（按值）：不订阅 VM，VM 状态变化不再连带重算所有可见行
     let lookup: TransactionRowLookup
+    /// 平铺列表（金额排序）里没有日分组头，用行内日期补足「这是哪天的」
+    var dateText: String? = nil
 
     private var amountColor: Color {
         switch tx.transactionType {
@@ -2428,6 +2572,9 @@ struct TransactionRow: View {
                     .foregroundColor(HomePalette.ink)
                     .lineLimit(1)
                 HStack(spacing: 6) {
+                    if let dateText {
+                        Text(dateText)
+                    }
                     Text(lookup.accountName(tx.sourceAccountId))
                     if let comment = tx.comment, !comment.isEmpty {
                         Text("· \(comment)").lineLimit(1)
