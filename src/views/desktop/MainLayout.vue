@@ -97,6 +97,12 @@
                     </router-link>
                 </li>
                 <li class="nav-link">
+                    <a href="javascript:void(0);" @click="wakeOnLanComputer">
+                        <v-icon class="nav-item-icon" :icon="mdiDesktopTower"/>
+                        <span class="nav-item-title">{{ tt('Wake on LAN') }}</span>
+                    </a>
+                </li>
+                <li class="nav-link">
                     <a href="javascript:void(0);" @click="showMobileQrCode = true">
                         <v-icon class="nav-item-icon" :icon="mdiCellphone"/>
                         <span class="nav-item-title">{{ tt('Use on Mobile Device') }}</span>
@@ -285,6 +291,7 @@ import { getSystemTheme, setExpenseAndIncomeAmountColor } from '@/lib/ui/common.
 import type { RecognizedReceiptImageResponses } from '@/models/large_language_model.ts';
 import { getClientDisplayVersion } from '@/lib/version.ts';
 import logger from '@/lib/logger.ts';
+import services from '@/lib/services.ts';
 
 import {
     mdiMenu,
@@ -301,6 +308,7 @@ import {
     mdiSwapHorizontal,
     mdiCogOutline,
     mdiCellphone,
+    mdiDesktopTower,
     mdiInformationOutline,
     mdiThemeLightDark,
     mdiWeatherSunny,
@@ -332,6 +340,7 @@ const snackbar = useTemplateRef<SnackBarType>('snackbar');
 const aiImageRecognitionDialog = useTemplateRef<AIImageRecognitionDialogType>('aiImageRecognitionDialog');
 
 const logouting = ref<boolean>(false);
+const wakeOnLanSending = ref<boolean>(false);
 const isVerticalNavScrolled = ref<boolean>(false);
 const showVerticalOverlayMenu = ref<boolean>(false);
 const showLoading = ref<boolean>(false);
@@ -376,6 +385,30 @@ function clearShareImageCache(): void {
         if (blob) {
             logger.warn('desktop version does not support receving shared image, the share image cache has been cleared');
         }
+    });
+}
+
+function wakeOnLanComputer(): void {
+    if (wakeOnLanSending.value) {
+        return;
+    }
+
+    wakeOnLanSending.value = true;
+
+    services.wakeOnLan().then(response => {
+        wakeOnLanSending.value = false;
+
+        const data = response.data;
+
+        if (!data || !data.success || !data.result || !data.result.sent) {
+            snackbar.value?.showError(tt('Wake on LAN failed'));
+            return;
+        }
+
+        snackbar.value?.showMessage(tt('Wake on LAN packets sent'));
+    }).catch(error => {
+        wakeOnLanSending.value = false;
+        snackbar.value?.showError(error);
     });
 }
 

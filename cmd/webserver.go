@@ -388,6 +388,9 @@ func startWebServer(c *core.CliContext) error {
 		apiV1Route.Use(bindMiddleware(middlewares.JWTAuthorization(config)))
 		apiV1Route.Use(bindMiddleware(middlewares.APITokenIpLimit(config)))
 		{
+			// Wake on LAN
+			apiV1Route.POST("/wol/wake.json", bindApi(api.WakeOnLan.WakeHandler))
+
 			// Tokens
 			apiV1Route.GET("/tokens/list.json", bindApi(api.Tokens.TokenListHandler))
 			apiV1Route.POST("/tokens/generate/api.json", bindApi(api.Tokens.TokenGenerateAPIHandler))

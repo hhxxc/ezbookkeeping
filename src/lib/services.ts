@@ -1,6 +1,7 @@
 import axios, { type AxiosRequestConfig, type AxiosRequestHeaders, type AxiosResponse } from 'axios';
 
 import type { ApiResponse } from '@/core/api.ts';
+import type { WakeOnLanResponse } from '@/core/wol.ts';
 
 import type {
     ApplicationCloudSetting
@@ -407,6 +408,9 @@ export default {
     },
     revokeAllTokens: (): ApiResponsePromise<boolean> => {
         return axios.post<ApiResponse<boolean>>('v1/tokens/revoke_all.json');
+    },
+    wakeOnLan: (): ApiResponsePromise<WakeOnLanResponse> => {
+        return axios.post<ApiResponse<WakeOnLanResponse>>('v1/wol/wake.json');
     },
     getProfile: (): ApiResponsePromise<UserProfileResponse> => {
         return axios.get<ApiResponse<UserProfileResponse>>('v1/users/profile/get.json');

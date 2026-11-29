@@ -12,6 +12,7 @@
             <f7-list-item :title="tt('Data Management')" link="/user/data/management"></f7-list-item>
             <f7-list-item :title="tt('Two-Factor Authentication')" link="/user/2fa"></f7-list-item>
             <f7-list-item :title="tt('Device & Sessions')" link="/user/sessions"></f7-list-item>
+            <f7-list-item :title="tt('Wake on LAN')" :after="wakeOnLanSending ? tt('Sending...') : ''" @click="wakeOnLanComputer"></f7-list-item>
             <f7-list-button :class="{ 'disabled': logouting }" @click="logout">{{ tt('Log Out') }}</f7-list-button>
         </f7-list>
 
@@ -183,6 +184,7 @@ const exchangeRatesStore = useExchangeRatesStore();
 const version = `${getClientDisplayVersion()}`;
 
 const logouting = ref<boolean>(false);
+const wakeOnLanSending = ref<boolean>(false);
 const showThemePopup = ref<boolean>(false);
 const showTimezonePopup = ref<boolean>(false);
 
@@ -289,13 +291,40 @@ function uploadHomeBackgroundImage(event: Event): void {
     target.value = '';
 }
 
+function wakeOnLanComputer(): void {
+    if (wakeOnLanSending.value) {
+        return;
+    }
+
+    wakeOnLanSending.value = true;
+    showLoading();
+
+    services.wakeOnLan().then(response => {
+        hideLoading();
+        wakeOnLanSending.value = false;
+
+        const data = response.data;
+
+        if (!data || !data.success || !data.result || !data.result.sent) {
+            showToast(tt('Wake on LAN failed'));
+            return;
+        }
+
+        showToast(tt('Wake on LAN packets sent'));
+    }).catch(error => {
+        hideLoading();
+        wakeOnLanSending.value = false;
+        console.error('[SettingsPage] wake on lan failed:', error);
+        showToast(error?.message || tt('Wake on LAN failed'));
+    });
+}
+
 function onRemoveHomeBackgroundImage(): void {
     showConfirm(tt('Remove home background image?'), () => {
         settingsStore.setHomeSummaryBackgroundImage('');
         homeBackgroundImage.value = '';
     });
 }
-
 function onPageBackgroundImageClick(): void {
     pageBgInput.value?.click();
 }

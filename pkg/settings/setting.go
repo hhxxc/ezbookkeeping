@@ -174,7 +174,7 @@ const (
 	defaultLargeLanguageModelAPIRequestTimeout         uint32 = 60000 // 60 seconds
 	defaultLargeLanguageModelAPIRequestTimeoutPerModel uint32 = 30000 // 30 seconds, used when fallback models are configured
 
-	defaultASRModelID       string = "FunAudioLLM/SenseVoiceSmall"
+	defaultASRModelID        string = "FunAudioLLM/SenseVoiceSmall"
 	defaultASRRequestTimeout uint32 = 30000 // 30 seconds
 
 	defaultTransactionParseAudioFileSize uint32 = 2097152 // 2MB
@@ -339,6 +339,14 @@ type Config struct {
 	EnableMCPServer     bool
 	MCPAllowedRemoteIPs []*core.IPPattern
 
+	// Wake on LAN
+	// 目标机器的 MAC 地址（magic packet 的核心载荷），不配置则接口直接返回未配置错误。
+	// 目标地址建议填目标机器的局域网 IP（单播）：容器所在的 Docker 默认桥接网络
+	// 无法把 UDP 广播转发到物理网卡，单播才出得去。
+	WakeOnLanMacAddress    string
+	WakeOnLanTargetAddress string
+	WakeOnLanPort          uint16
+
 	// Database
 	DatabaseConfig     *DatabaseConfig
 	EnableQueryLog     bool
@@ -394,7 +402,7 @@ type Config struct {
 	// Cron
 	EnableRemoveExpiredTokens        bool
 	EnableCreateScheduledTransaction bool
-	NotifyAppriseURL                  string
+	NotifyAppriseURL                 string
 
 	// Secret
 	SecretKeyNoSet                        bool
@@ -518,6 +526,12 @@ func LoadConfiguration(configFilePath string) (*Config, error) {
 	}
 
 	err = loadMCPServerConfiguration(config, cfgFile, "mcp")
+
+	if err != nil {
+		return nil, err
+	}
+
+	err = loadWakeOnLanConfiguration(config, cfgFile, "wol")
 
 	if err != nil {
 		return nil, err
@@ -726,6 +740,14 @@ func loadMCPServerConfiguration(config *Config, configFile *ini.File, sectionNam
 	if err != nil {
 		return err
 	}
+
+	return nil
+}
+
+func loadWakeOnLanConfiguration(config *Config, configFile *ini.File, sectionName string) error {
+	config.WakeOnLanMacAddress = getConfigItemStringValue(configFile, sectionName, "mac_address", "")
+	config.WakeOnLanTargetAddress = getConfigItemStringValue(configFile, sectionName, "target_address", "")
+	config.WakeOnLanPort = getConfigItemUint16Value(configFile, sectionName, "port", 9)
 
 	return nil
 }

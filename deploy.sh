@@ -56,6 +56,14 @@ LLM_REQUEST_TIMEOUT="${LLM_REQUEST_TIMEOUT:-120000}"
 LLM_REQUEST_TIMEOUT_PER_MODEL="${LLM_REQUEST_TIMEOUT_PER_MODEL:-30000}"
 LLM_ROTATE_MODELS="${LLM_ROTATE_MODELS:-true}"
 
+# 局域网唤醒（WOL，可选）：目标机器的 MAC 和局域网 IP。
+# 留空则前端「唤醒电脑」入口会提示未配置。
+# 注意要填局域网 IP（单播），不要填广播地址：容器所在 Docker 默认桥接网络
+# 发的 UDP 广播包到不了物理网卡。个人 MAC 建议写在 deploy.local.sh 里。
+WOL_MAC="${WOL_MAC:-}"
+WOL_TARGET_IP="${WOL_TARGET_IP:-}"
+WOL_PORT="${WOL_PORT:-9}"
+
 # 尝试的镜像代理源（按顺序），国内网络下 docker hub 直连经常失败
 MIRRORS=(
     "docker.1ms.run"
@@ -195,6 +203,9 @@ $DOCKER run -d \
     -e EBK_LLM_IMAGE_RECOGNITION_REQUEST_TIMEOUT="$LLM_REQUEST_TIMEOUT" \
     -e EBK_LLM_IMAGE_RECOGNITION_REQUEST_TIMEOUT_PER_MODEL="$LLM_REQUEST_TIMEOUT_PER_MODEL" \
     -e EBK_LLM_IMAGE_RECOGNITION_ROTATE_MODELS="$LLM_ROTATE_MODELS" \
+    -e EBK_WOL_MAC_ADDRESS="$WOL_MAC" \
+    -e EBK_WOL_TARGET_ADDRESS="$WOL_TARGET_IP" \
+    -e EBK_WOL_PORT="$WOL_PORT" \
     -e EBKCFP_LLM_IMAGE_RECOGNITION_OPENAI_COMPATIBLE_API_KEY="$KEY_FILE" \
     -v "${DATA_DIR}:/ezbookkeeping/data" \
     -v "${DATA_DIR}/storage:/ezbookkeeping/storage" \

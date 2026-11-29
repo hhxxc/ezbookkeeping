@@ -28,6 +28,9 @@ var (
 	ErrFailureCountLimitReached        = NewNormalError(NormalSubcategoryGlobal, 18, http.StatusBadRequest, "failure count exceeded maximum limit")
 	ErrRepeatedRequest                 = NewNormalError(NormalSubcategoryGlobal, 19, http.StatusBadRequest, "repeated request")
 	ErrIPForbidden                     = NewNormalError(NormalSubcategoryGlobal, 20, http.StatusBadRequest, "ip address is forbidden to access this resource")
+	ErrWakeOnLanNotConfigured          = NewNormalError(NormalSubcategoryGlobal, 21, http.StatusInternalServerError, "wake on lan is not configured")
+	ErrWakeOnLanMacAddressInvalid      = NewNormalError(NormalSubcategoryGlobal, 22, http.StatusBadRequest, "wake on lan mac address is invalid")
+	ErrWakeOnLanSendFailed             = NewNormalError(NormalSubcategoryGlobal, 23, http.StatusInternalServerError, "failed to send wake on lan magic packet")
 )
 
 // GetParameterInvalidMessage returns specific error message for invalid parameter error
