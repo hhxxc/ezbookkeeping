@@ -121,6 +121,9 @@ struct AIVoiceView: View {
     let onParsed: ([ReceiptRecognizer.Recognized]) -> Void
     @StateObject private var vm = AIVoiceViewModel()
     @Environment(\.dismiss) private var dismiss
+    /// 键盘是否弹起（= 正在手改转写文字）：编辑时收起麦克风、把提交按钮提到键盘上方。
+    /// 用键盘通知而不是 @FocusState：iOS 15 上 TextEditor 的 focused 绑定不可靠
+    @State private var isKeyboardVisible = false
 
     var body: some View {
         NavigationView {
@@ -137,33 +140,51 @@ struct AIVoiceView: View {
                     .multilineTextAlignment(.leading)
                     .padding(.horizontal, 20)
 
-                Spacer()
-
-                micButton
-                    .padding(.bottom, 10)
-
-                // 提交按钮：文字确认/修改好后手动提交（不再停顿自动解析）
-                submitButton
-                    .padding(.horizontal, 24)
-
-                Text(statusText)
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-
-                if let error = vm.error {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundColor(Theme.expense)
-                        .multilineTextAlignment(.center)
+                if isKeyboardVisible {
+                    // 键盘弹起（正在手改文字）：麦克风和状态文案此时用不上，收起它们，
+                    // 把提交按钮紧贴文本区下方，保证不被键盘盖住
+                    submitButton
                         .padding(.horizontal, 24)
+
+                    if let error = vm.error {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundColor(Theme.expense)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
+
+                    Spacer(minLength: 0)
+                } else {
+                    Spacer()
+
+                    micButton
+                        .padding(.bottom, 10)
+
+                    // 提交按钮：文字确认/修改好后手动提交（不再停顿自动解析）
+                    submitButton
+                        .padding(.horizontal, 24)
+
+                    Text(statusText)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+
+                    if let error = vm.error {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundColor(Theme.expense)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
                 }
             }
+            .animation(.easeInOut(duration: 0.2), value: isKeyboardVisible)
             .padding(.top, 16)
             .padding(.bottom, 16)
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            // 键盘不压缩/顶起布局：编辑转写时 sheet 若被键盘顶起，顶部文字区会被
-            // 截出屏幕外看不全（键盘直接盖在下半部分，麦克风/提交在编辑时暂不可见，
-            // 收起键盘即恢复）。收起键盘走键盘工具栏的「收起键盘」按钮
+            // 键盘不压缩/顶起布局：若让布局避让键盘，sheet 会被顶起把顶部文字区截出屏幕。
+            // 改为保持整屏高度、键盘盖住下半部分，同时把「编辑态」内容整体留在上半屏
+            // （见上面 isKeyboardVisible 分支）。收起键盘走键盘工具栏的「收起键盘」按钮
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .navigationTitle("语音记账")
             .navigationBarTitleDisplayMode(.inline)
@@ -186,6 +207,12 @@ struct AIVoiceView: View {
             // 进入即预热语音识别（提前弹授权、建 recognizer），按住说话时零冷启动
             vm.transcriber.prepare()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            isKeyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            isKeyboardVisible = false
+        }
         .onDisappear {
             vm.transcriber.stop()
         }
@@ -200,11 +227,23 @@ struct AIVoiceView: View {
                      : vm.displayText)
                     .font(.system(size: 20, weight: .medium))
                     .foregroundColor(HomePalette.ink)
-                    .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(.leading, 4)
                     .padding(.top, 8)
                     .padding(.trailing, 26)
             } else {
+                TextEditor(text: Binding(
+                    get: { vm.manualText ?? vm.transcriber.transcript },
+                    set: { vm.manualText = $0 }
+                ))
+                .font(.system(size: 20, weight: .medium))
+                .foregroundColor(HomePalette.ink)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.trailing, 20)
+
+                // 占位提示放在 TextEditor 之上：TextEditor 自带的背景会把 ZStack
+                // 底层的文字盖掉（iOS 15 上 appearance 清背景不一定生效），
+                // 空文本时上层文字不会挡住任何输入内容
                 if !vm.hasText {
                     Text("按住下方麦克风说话；识别不准可直接在此修改")
                         .font(.system(size: 20, weight: .medium))
@@ -214,16 +253,10 @@ struct AIVoiceView: View {
                         .padding(.trailing, 26)
                         .allowsHitTesting(false)
                 }
-                TextEditor(text: Binding(
-                    get: { vm.manualText ?? vm.transcriber.transcript },
-                    set: { vm.manualText = $0 }
-                ))
-                .font(.system(size: 20, weight: .medium))
-                .foregroundColor(HomePalette.ink)
-                .frame(minHeight: 120)
-                .padding(.trailing, 20)
             }
         }
+        // 固定高度：TextEditor 在 VStack 里是弹性的，会和 Spacer 抢空间把框撑到半屏高
+        .frame(height: 144)
         .padding(12)
         .frame(maxWidth: .infinity)
         .background(Color(.secondarySystemGroupedBackground))
