@@ -14,7 +14,7 @@
                 </div>
                 <div class="home-summary-amount expense-amount">
                     <span v-if="loading">0.00</span>
-                    <span v-else-if="!loading">{{ transactionOverview && transactionOverview.thisMonth ? getDisplayExpenseAmount(transactionOverview.thisMonth) : '-' }}</span>
+                    <span v-else-if="!loading">{{ transactionOverview && transactionOverview.thisMonth && transactionOverview.thisMonth.valid ? getDisplayExpenseAmount(transactionOverview.thisMonth) : '-' }}</span>
                     <f7-link class="display-inline-flex margin-inline-start-half" @click="showAmountInHomePage = !showAmountInHomePage">
                         <f7-icon class="ebk-hide-icon" :f7="showAmountInHomePage ? 'eye_slash_fill' : 'eye_fill'"></f7-icon>
                     </f7-link>
@@ -24,7 +24,7 @@
                         <span class="home-summary-metric-label">{{ tt('Monthly income') }}</span>
                         <span class="home-summary-metric-value text-income">
                             <span v-if="loading">0.00</span>
-                            <span v-else-if="!loading">{{ transactionOverview && transactionOverview.thisMonth ? getDisplayIncomeAmount(transactionOverview.thisMonth) : '-' }}</span>
+                            <span v-else-if="!loading">{{ transactionOverview && transactionOverview.thisMonth && transactionOverview.thisMonth.valid ? getDisplayIncomeAmount(transactionOverview.thisMonth) : '-' }}</span>
                         </span>
                     </div>
                     <div class="home-summary-metric-divider"></div>
@@ -415,7 +415,7 @@ const {
 
 const monthlyBalanceDisplay = computed<string>(() => {
     const item = transactionOverview.value?.thisMonth;
-    if (!item) {
+    if (!item || !item.valid) {
         return '-';
     }
 
@@ -641,16 +641,24 @@ function init(): void {
 function reload(done?: () => void): void {
     const force = !!done;
 
+    if (!overviewStore.isTransactionOverviewDataUpToDate()) {
+        // 跨天（或上一次请求失败）后手里的数字已经作废，先回骨架屏，
+        // 避免「新日期 + 旧金额」混着显示（典型现象：昨天的统计莫名变成 0）
+        loading.value = true;
+    }
+
     overviewStore.loadTransactionOverview({
         force: force,
         loadLast11Months: true
     }).then(() => {
+        loading.value = false;
         done?.();
 
         if (force) {
             showToast('Data has been updated');
         }
     }).catch(error => {
+        loading.value = false;
         done?.();
 
         if (!error.processed) {

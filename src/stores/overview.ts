@@ -128,6 +128,9 @@ export const useOverviewStore = defineStore('overview', () => {
 
     const transactionOverviewData = ref<TransactionAmountsResponse>({});
     const transactionOverviewStateInvalid = ref<boolean>(true);
+    // 当前 transactionOverviewData 属于哪一天（本地日期字符串）。跨天后旧数据的口径就变了：
+    // today 会变成昨天、thisWeek/thisMonth 范围也跟着挪，绝不能拿旧数字配新日期展示。
+    const transactionOverviewDataDate = ref<string>('');
 
     const transactionOverview = computed<TransactionOverviewResponse>(() => {
         const overviewData = transactionOverviewData.value;
@@ -331,6 +334,7 @@ export const useOverviewStore = defineStore('overview', () => {
             }
 
             transactionOverviewData.value = cached.data;
+            transactionOverviewDataDate.value = cached.date;
             transactionOverviewOptions.value.loadLast11Months = !!cached.loadLast11Months;
 
             return true;
@@ -342,7 +346,7 @@ export const useOverviewStore = defineStore('overview', () => {
     function writeOverviewCache(): void {
         try {
             const payload: OverviewCachePayload = {
-                date: getLocalDateString(),
+                date: transactionOverviewDataDate.value || getLocalDateString(),
                 loadLast11Months: transactionOverviewOptions.value.loadLast11Months,
                 data: transactionOverviewData.value
             };
@@ -356,8 +360,17 @@ export const useOverviewStore = defineStore('overview', () => {
         updateTransactionDateRange();
         transactionOverviewOptions.value.loadLast11Months = false;
         transactionOverviewData.value = {};
+        transactionOverviewDataDate.value = '';
         transactionOverviewStateInvalid.value = true;
         clearOverviewCache();
+    }
+
+    /**
+     * 概览数字是否属于「今天」。跨天、或当天首次请求失败（数据被清空）后为 false，
+     * 调用方据此回到骨架屏，而不是把旧口径的金额配上新日期展示。
+     */
+    function isTransactionOverviewDataUpToDate(): boolean {
+        return transactionOverviewDataDate.value === getLocalDateString() && !isObjectEmpty(transactionOverviewData.value);
     }
 
     function loadTransactionOverview({ force, loadLast11Months }: { force: boolean, loadLast11Months?: boolean }): Promise<TransactionAmountsResponse> {
@@ -367,6 +380,13 @@ export const useOverviewStore = defineStore('overview', () => {
         if (transactionDataRange.value.today.startTime !== getTodayFirstUnixTime()) {
             dateChanged = true;
             updateTransactionDateRange();
+
+            // 跨天后旧数据作废：日期标签已经变成新的一天，若保留旧金额就会出现
+            // 「昨天 ¥0.00」这类错位（旧 today 的值配上新 yesterday 的标题）。
+            // 先清空并标记失效，请求回来再填；请求失败也不会再展示旧口径的数字。
+            transactionOverviewData.value = {};
+            transactionOverviewDataDate.value = '';
+            transactionOverviewStateInvalid.value = true;
         }
 
         if (loadLast11Months && !transactionOverviewOptions.value.loadLast11Months) {
@@ -424,6 +444,7 @@ export const useOverviewStore = defineStore('overview', () => {
                 }
 
                 transactionOverviewData.value = data.result;
+                transactionOverviewDataDate.value = getLocalDateString();
                 transactionOverviewOptions.value.loadLast11Months = !!loadLast11Months;
                 writeOverviewCache();
 
@@ -433,6 +454,12 @@ export const useOverviewStore = defineStore('overview', () => {
                     logger.error('failed to force load transaction overview', error);
                 } else {
                     logger.error('failed to load transaction overview', error);
+                }
+
+                // 请求失败不能把 invalid 留在 false：否则下一次进首页会直接命中上面的
+                // 提前返回分支，永远不再重试，首页会一直停在这一份旧数据上。
+                if (!error.isUpToDate) {
+                    updateTransactionOverviewInvalidState(true);
                 }
 
                 if (error.response && error.response.data && error.response.data.errorMessage) {
@@ -484,12 +511,14 @@ export const useOverviewStore = defineStore('overview', () => {
         transactionOverviewOptions,
         transactionOverviewData,
         transactionOverviewStateInvalid,
+        transactionOverviewDataDate,
         // computed states,
         transactionOverview,
         // functions
         updateTransactionOverviewInvalidState,
         resetTransactionOverview,
         loadCachedTransactionOverview,
+        isTransactionOverviewDataUpToDate,
         loadTransactionOverview,
         getTransactionListPageParams
     };
