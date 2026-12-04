@@ -1126,9 +1126,9 @@ struct TransactionsView: View {
                 }
                 // 首页隐藏系统导航栏（自绘顶栏替代）；推入的二级页会自动显示导航栏
                 .navigationBarHidden(true)
-                // 右下角悬浮同步按钮（习惯入口，勿删）：点一下立即与 NAS 同步，
-                // 同步中图标旋转并禁用防连点；与右上角小图标共用同一状态
-                // （右上角只在总览态可见，这里也只在总览态显示，避免遮挡二级页）
+                // 右下角「手动刷新」大按钮（习惯入口，勿删）：点一下立即与 NAS 同步，
+                // 同步中图标旋转并禁用防连点。与右上角「云端状态」小图标分工：
+                // 这里是动作（刷新），颜色恒为品牌色；失败状态只由右上角云图标表达
                 .overlay(alignment: .bottomTrailing) {
                     if !showListPage && !showCalendar {
                         Button {
@@ -1141,7 +1141,7 @@ struct TransactionsView: View {
                                 .frame(width: 46, height: 46)
                                 .background(
                                     Circle()
-                                        .fill(vm.syncFailed && !spinActive ? Color.orange : Theme.brand)
+                                        .fill(Theme.brand)
                                         .shadow(color: Theme.brand.opacity(0.35), radius: 8, x: 0, y: 4)
                                 )
                                 .contentShape(Circle())
@@ -1391,16 +1391,19 @@ struct TransactionsView: View {
         .buttonStyle(.plain)
     }
 
-    /// 右上角同步按钮：手机本地优先，点一下立即与 NAS 同步；同步中图标持续旋转。
-    /// 记账后也会自动同步（5 秒防抖），这个按钮是「我就要现在刷」的手动兜底。
-    /// 颜色：同步中=品牌色，最近一次失败=橙色（此时展示的是本机旧数据）。
+    /// 右上角「云端同步状态」指示按钮：与右下角手动刷新明确分工——
+    /// 这里表达的是「手机与 NAS 的数据是否对上了」，不是刷新动作：
+    ///   云+对勾 = 上次同步成功；云+感叹号 = 上次失败（展示的是本机旧数据）；
+    ///   循环箭头旋转 = 正在同步；裸云 = 还没同步过。
+    /// 点一下也能立即同步（等同手动刷新），但视觉上刻意做成「状态」而非「按钮」
     private var syncBarButton: some View {
         Button {
             Task { await vm.syncNow() }
         } label: {
-            Image(systemName: "arrow.triangle.2.circlepath")
-                .font(.system(size: 15, weight: .medium))
+            Image(systemName: syncStatusIcon)
+                .font(.system(size: 16, weight: .medium))
                 .foregroundColor(syncTint)
+                // 只有「正在同步」的循环箭头需要转，云图标静止（360°=回到原位，无视觉差）
                 .rotationEffect(.degrees(refreshSpinning ? 360 : 0))
                 .frame(width: 34, height: 34)
                 .background(
@@ -1415,6 +1418,14 @@ struct TransactionsView: View {
         .onAppear { updateSpin() }
         .onChange(of: vm.isSyncing) { _ in updateSpin() }
         .onChange(of: vm.isLoading) { _ in updateSpin() }
+    }
+
+    /// 云端同步状态图标（SF Symbols 1.0 均可用）
+    private var syncStatusIcon: String {
+        if spinActive { return "arrow.triangle.2.circlepath" }
+        if vm.syncFailed { return "exclamationmark.icloud" }
+        if LocalLedgerStore.shared.lastSyncAt == nil { return "icloud" }
+        return "checkmark.icloud"
     }
 
     private var syncTint: Color {
