@@ -205,6 +205,10 @@ final class TransactionsViewModel: ObservableObject {
     @Published var year: Int
     @Published var month: Int
     @Published var isLoading = false
+    /// 后台同步中（本地已有数据时的网络刷新）：只转右上角按钮，不亮首拉骨架
+    @Published private(set) var isSyncing = false
+    /// 最近一次同步是否失败（有本机副本时不弹错误页，靠按钮变橙提示）
+    @Published private(set) var syncFailed = false
     /// 是否完成过一次成功加载：控制首拉 redacted 占位态只出现一次，
     /// 后续下拉刷新不再显示（保持已渲染内容，避免闪烁）
     @Published private(set) var hasLoadedOnce = false
@@ -267,6 +271,10 @@ final class TransactionsViewModel: ObservableObject {
     @Published private(set) var hasMore = false
     @Published private(set) var isLoadingMore = false
     private var nextTimeSequenceId: String?
+    /// 5 秒防抖自动同步任务（每次交易变更重置计时）
+    private var autoSyncTask: Task<Void, Never>?
+    /// load 竞态代次：切月/搜索/筛选并发触发时，只认最新一次的结果
+    private var loadGeneration = 0
 
     /// 供筛选面板使用的拍平分类列表
     var categoriesForFilter: [TransactionCategory] {
@@ -277,57 +285,79 @@ final class TransactionsViewModel: ObservableObject {
         }
     }
 
-    // MARK: - 月度列表本地缓存（按月多文件：冷启动/切月秒开，先渲染缓存再后台刷新）
+    // MARK: - 本地优先（手机本机持久副本 + 5 秒自动同步）
 
-    private struct MonthListCache: Codable {
-        let year: Int
-        let month: Int
-        let items: [Transaction]
-    }
-
-    private static var monthCacheDir: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("month_list", isDirectory: true)
-    }
-
-    private static func monthCacheURL(_ year: Int, _ month: Int) -> URL {
-        monthCacheDir.appendingPathComponent(String(format: "%d-%02d.json", year, month))
-    }
-
-    /// 按月浏览秒开：该月有磁盘缓存则先渲染（冷启动/切月都生效；hasLoadedOnce 置位跳过骨架屏）
-    private func hydrateMonthCache(year: Int, month: Int) {
-        guard transactions.isEmpty, !isFiltering,
-              let data = try? Data(contentsOf: Self.monthCacheURL(year, month)),
-              let cache = try? JSONDecoder().decode(MonthListCache.self, from: data),
-              cache.year == year, cache.month == month, !cache.items.isEmpty else { return }
-        transactions = cache.items
+    /// 起步渲染：非筛选态先取本机副本（同步读内存/磁盘，零网络等待）。
+    /// 返回 true 表示本机已有该月数据（含空月），UI 直接出内容、不亮首拉骨架。
+    private func hydrateFromLocal() -> Bool {
+        guard !isFiltering else { return !transactions.isEmpty }
+        guard let cached = LocalLedgerStore.shared.items(year: year, month: month) else {
+            // 目标月本机没有副本（首次安装 / 从没翻到过该月）：清掉上个月的行，
+            // 否则切月后会挂着旧数据干等网络
+            if !transactions.isEmpty {
+                transactions = []
+                rebuildGrouping()
+            }
+            return false
+        }
+        transactions = cached
         rebuildGrouping()
         hasLoadedOnce = true
+        return true
     }
 
-    /// 按月浏览成功后落盘到对应月份文件（检索态结果不覆盖），只保留最近 6 个月
-    private func saveMonthCache() {
+    /// 网络同步成功后整月落盘（筛选/搜索结果不入库，避免局部结果覆盖整月）
+    private func persistToLocal() {
         guard !isFiltering else { return }
-        let payload = MonthListCache(year: year, month: month, items: transactions)
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: Self.monthCacheDir, withIntermediateDirectories: true)
-        try? data.write(to: Self.monthCacheURL(year, month), options: .atomic)
-        // 清理：只留最近修改的 6 个月
-        if let files = try? fm.contentsOfDirectory(at: Self.monthCacheDir, includingPropertiesForKeys: [.contentModificationDateKey]), files.count > 6 {
-            let sorted = files.sorted {
-                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                return a > b
-            }
-            for f in sorted.dropFirst(6) { try? fm.removeItem(at: f) }
+        LocalLedgerStore.shared.saveMonth(transactions, year: year, month: month)
+        var income: [String: Int64] = [:]
+        var expense: [String: Int64] = [:]
+        for p in OverviewPeriod.allCases {
+            income[p.rawValue] = periodIncome[p] ?? 0
+            expense[p.rawValue] = periodExpense[p] ?? 0
         }
+        LocalLedgerStore.shared.saveOverview(income: income, expense: expense)
+    }
+
+    /// 5 秒防抖自动同步：记完一笔（或批量识图）后不立刻拉云端——
+    /// 连续记账只发一次请求，落定后统一刷新「列表 + 汇总 + 账户余额」。
+    /// 每次新变更都会重置计时（debounce）。
+    func scheduleAutoSync(after seconds: Double = 5) {
+        autoSyncTask?.cancel()
+        autoSyncTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled, let self = self else { return }
+            await self.syncNow()
+        }
+    }
+
+    /// 立即同步（右上角旋转按钮触发）
+    func syncNow() async {
+        guard !isSyncing, !isLoading else { return }
+        await load(includeAmounts: true)
+    }
+
+    /// 汇总快照恢复（String rawValue -> enum key）
+    private static func decodePeriods(_ raw: [String: Int64]) -> [OverviewPeriod: Int64] {
+        var result: [OverviewPeriod: Int64] = [:]
+        for (k, v) in raw {
+            if let p = OverviewPeriod(rawValue: k) { result[p] = v }
+        }
+        return result
     }
 
     init() {
         let comps = Calendar.current.dateComponents([.year, .month], from: Date())
         year = comps.year!
         month = comps.month!
+        // 汇总卡先用本机快照垫底：弱网下不再白等一轮网络才显示数字
+        if let cached = LocalLedgerStore.shared.cachedOverview() {
+            periodIncome = Self.decodePeriods(cached.income)
+            periodExpense = Self.decodePeriods(cached.expense)
+            monthIncomeCents = periodIncome[.thisMonth] ?? 0
+            monthExpenseCents = periodExpense[.thisMonth] ?? 0
+            ranges = buildRanges()
+        }
     }
 
     /// 拍平可见账户（含子账户），与账户页 `AccountsView` 同一口径
@@ -375,15 +405,26 @@ final class TransactionsViewModel: ObservableObject {
 
     func load(includeAmounts: Bool = true) async {
         // 注：刻意不做 isLoading 防重入——load 也被搜索/筛选/切月/选日复用，
-        // 简单 guard !isLoading 会把「加载中搜索/切月」误跳过。落库广播 + dismiss
-        // 通知可能双发，但第二次的 accounts/categories 走缓存不重拉，仅多一次
-        // 账单请求且结果一致，低频操作下无害。
-        // 按月浏览秒开：该月有磁盘缓存先渲染（冷启动/切月都生效），随后网络刷新覆盖
-        if !isFiltering, transactions.isEmpty {
-            hydrateMonthCache(year: year, month: month)
-        }
-        isLoading = true
+        // 简单 guard !isLoading 会把「加载中搜索/切月」误跳过。
+        // 改用代次（loadGeneration）丢弃过期响应：并发多次 load 时只有最新一次能落地，
+        // 迟到的旧响应不再覆盖新月份/新搜索词的结果。
+        loadGeneration += 1
+        let gen = loadGeneration
+
+        // 1) 本地优先：先把手机里存的那份甩出来（同步读内存/磁盘，零网络等待）。
+        //    有本地副本 → 只转右上角同步按钮；没有（首次安装/新月份）→ 这才亮首拉骨架
+        let hadLocal = hydrateFromLocal()
+        if hadLocal { isSyncing = true } else { isLoading = true }
         error = nil
+        defer {
+            // 只有「最新一次」load 有权复位状态
+            if gen == loadGeneration {
+                isLoading = false
+                isSyncing = false
+                isSearching = false
+            }
+        }
+
         do {
             // 四路并行；accounts/categories 走共享缓存（staleTime 内不发请求），
             // 下拉刷新时也就只刷账单和汇总，不再重拉账户/分类。
@@ -392,25 +433,41 @@ final class TransactionsViewModel: ObservableObject {
             async let cats = AppDataStore.shared.getCategories()
             async let txs = fetchTransactions()
             if includeAmounts {
-                async let amounts: Void = loadAmounts()
-                accounts = try await accs
-                categories = try await cats
-                transactions = try await txs
-                await amounts
+                async let amounts = fetchAmounts()
+                let a = try await accs
+                let c = try await cats
+                let t = try await txs
+                let am = await amounts
+                guard gen == loadGeneration else { return }
+                accounts = a
+                categories = c
+                transactions = t
+                applyAmounts(am)
             } else {
-                accounts = try await accs
-                categories = try await cats
-                transactions = try await txs
+                let a = try await accs
+                let c = try await cats
+                let t = try await txs
+                guard gen == loadGeneration else { return }
+                accounts = a
+                categories = c
+                transactions = t
             }
             rebuildGrouping()
             hasLoadedOnce = true
-            isLoading = false
-            isSearching = false
-            saveMonthCache()
+            syncFailed = false
+            // 2) 同步成功 → 整月覆盖本机副本，下次冷启动/切月直接命中
+            persistToLocal()
+            LocalLedgerStore.shared.lastSyncAt = Date()
         } catch {
-            isLoading = false
-            isSearching = false
-            self.error = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            guard gen == loadGeneration else { return }
+            // 被「更新的一次变更」取消掉的同步不算失败（连续记账会重排计时）
+            if Task.isCancelled { return }
+            // 有本机副本时静默失败（隧道抖动不该把整页变成错误页）；
+            // 首次安装或检索态没有兜底数据才报错。同步失败用按钮变橙提示
+            syncFailed = true
+            if !hadLocal || isFiltering {
+                self.error = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            }
         }
     }
 
@@ -606,9 +663,10 @@ final class TransactionsViewModel: ObservableObject {
     /// 请求形如：
     ///   GET /api/v1/transactions/amounts.json?use_transaction_timezone=true
     ///       &query=today_<s>_<e>|yesterday_<s>_<e>|...
-    private func loadAmounts() async {
+    /// 只返回结果不落地——调用方（load）做代次检查后再统一赋值，避免过期响应覆盖
+    private func fetchAmounts() async -> (income: [OverviewPeriod: Int64], expense: [OverviewPeriod: Int64])? {
         let built = buildRanges()
-        guard !built.isEmpty else { return }
+        guard !built.isEmpty else { return nil }
         ranges = built
 
         // 顺序与 Web 的 ALL_TRANSACTION_AMOUNTS_REQUEST_TYPE 保持一致
@@ -622,7 +680,7 @@ final class TransactionsViewModel: ObservableObject {
                 URLQueryItem(name: "use_transaction_timezone", value: "true"),
                 URLQueryItem(name: "query", value: ordered.joined(separator: "|"))
             ]
-        ) else { return }
+        ) else { return nil }
 
         var income: [OverviewPeriod: Int64] = [:]
         var expense: [OverviewPeriod: Int64] = [:]
@@ -637,11 +695,16 @@ final class TransactionsViewModel: ObservableObject {
             income[p] = inc
             expense[p] = exp
         }
-        periodIncome = income
-        periodExpense = expense
-        // 汇总卡沿用「本月」口径
-        monthIncomeCents = income[.thisMonth] ?? 0
-        monthExpenseCents = expense[.thisMonth] ?? 0
+        return (income, expense)
+    }
+
+    /// 落地汇总结果（汇总卡沿用「本月」口径；失败保留旧值）
+    private func applyAmounts(_ result: (income: [OverviewPeriod: Int64], expense: [OverviewPeriod: Int64])?) {
+        guard let result = result else { return }
+        periodIncome = result.income
+        periodExpense = result.expense
+        monthIncomeCents = result.income[.thisMonth] ?? monthIncomeCents
+        monthExpenseCents = result.expense[.thisMonth] ?? monthExpenseCents
     }
 
     // MARK: - 日期范围卡展示辅助（与 Web 的 displayDateRange 一致）
@@ -746,12 +809,13 @@ final class TransactionsViewModel: ObservableObject {
             let _: EmptyResult = try await APIClient.shared.request(
                 "/api/v1/transactions/delete.json", method: .POST, body: req
             )
+            // 本机副本同步移除：列表立刻少一行；汇总/账户余额交给 5 秒自动同步收尾
+            // （不再删除后连等两轮网络，滑动删除手感跟手）
+            LocalLedgerStore.shared.removeTransaction(id: tx.id, at: tx.date)
             transactions.removeAll { $0.id == tx.id }
             rebuildGrouping()
-            await loadAmounts()
             AppDataStore.shared.invalidateAccounts()
-            // 同步月列表缓存，避免冷启动短暂显示已删交易
-            saveMonthCache()
+            scheduleAutoSync()
         } catch {
             self.error = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
@@ -805,6 +869,8 @@ struct TransactionsView: View {
     @Environment(\.mainTabBarInset) private var tabBarInset
     /// 跨 Tab 路由（统计页跳转时应用筛选）
     @EnvironmentObject private var router: TabRouter
+    /// 前后台切换：回前台顺带补一次后台同步（本地数据先顶上，不阻塞 UI）
+    @Environment(\.scenePhase) private var scenePhase
     @State private var editing: Transaction?
     @State private var duplicating: Transaction?
     @State private var detail: Transaction?
@@ -832,7 +898,7 @@ struct TransactionsView: View {
     @State private var showUpdateBanner = false
     @State private var updateBannerVersion = ""
     @State private var showUpdateSheet = false
-    /// 悬浮刷新按钮的旋转动画驱动（与 vm.isLoading 联动）
+    /// 右上角同步按钮的旋转动画驱动（与 vm.isSyncing / vm.isLoading 联动）
     @State private var refreshSpinning = false
     /// 已提醒过的版本（持久化）：同一版本永不二次提醒
     private static let updateNotifiedVersionKey = "nestkeep.updateNotifiedVersion"
@@ -1060,48 +1126,6 @@ struct TransactionsView: View {
                 }
                 // 首页隐藏系统导航栏（自绘顶栏替代）；推入的二级页会自动显示导航栏
                 .navigationBarHidden(true)
-                // 悬浮刷新按钮：截图识图落库后首页偶有不及时刷新（弱网/自动刷新链路
-                // 未触发），用户反馈「要等很久下拉刷新才提示」。提供常驻右下角手动
-                // 入口，点一下立即 vm.load()；加载中图标旋转、禁用防连点。
-                // 仅在首页总览态显示（push 进列表/日历二级页时不遮挡导航栏内容）。
-                .overlay(alignment: .bottomTrailing) {
-                    if !showListPage && !showCalendar {
-                        Button {
-                            guard !vm.isLoading else { return }
-                            Task { await vm.load() }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundColor(.white)
-                                .rotationEffect(.degrees(refreshSpinning ? 360 : 0))
-                                .frame(width: 46, height: 46)
-                                .background(
-                                    Circle()
-                                        .fill(Theme.brand)
-                                        .shadow(color: Theme.brand.opacity(0.35), radius: 8, x: 0, y: 4)
-                                )
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(vm.isLoading)
-                        .opacity(vm.isLoading ? 0.7 : 1)
-                        // 旋转动画：加载期间持续转圈；onAppear/onChange 驱动
-                        .onAppear { refreshSpinning = vm.isLoading }
-                        .onChange(of: vm.isLoading) { loading in
-                            if loading {
-                                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
-                                    refreshSpinning = true
-                                }
-                            } else {
-                                withAnimation(.easeOut(duration: 0.2)) { refreshSpinning = false }
-                            }
-                        }
-                        // 底栏内容高度 + 底部安全区 + 呼吸空间，避免被底栏/Home 指示条遮挡
-                        .padding(.trailing, 17)
-                        .padding(.bottom, tabBarInset + ScreenMetrics.bottomSafeInset + 14)
-                        .transition(.opacity)
-                    }
-                }
             }
             .refreshable { await vm.load() }
             // 返回首页后复位搜索聚焦标记，下次普通点汇总卡不再弹键盘；
@@ -1162,13 +1186,13 @@ struct TransactionsView: View {
         .sheet(isPresented: $showUpdateSheet) {
             UpdateResultSheet(updateStore: updateStore)
         }
-        // AI 识图直连流程：点入口直接拉起相册，选完图进识别页，关闭后刷新首页
+        // AI 识图直连流程：点入口直接拉起相册，选完图进识别页，关闭后安排一次后台同步
         .modifier(AIReceiptFlowModifier(flow: aiFlow, onReceiptDismiss: {
-            Task { await vm.load() }
+            vm.scheduleAutoSync()
         }))
-        // 语音记账流程：语音页解析成功 → 结果确认页，关闭后刷新首页
+        // 语音记账流程：语音页解析成功 → 结果确认页，关闭后安排一次后台同步
         .modifier(AIVoiceFlowModifier(flow: voiceFlow, onResultsDismiss: {
-            Task { await vm.load() }
+            vm.scheduleAutoSync()
         }))
         .sheet(isPresented: $showBackgroundSheet) {
             NavigationView {
@@ -1181,29 +1205,30 @@ struct TransactionsView: View {
             }
         }
         .sheet(item: $editing, onDismiss: {
-            // 编辑保存后刷新首页列表与区间汇总
-            Task { await vm.load() }
+            // 编辑保存后：5 秒防抖同步（本地优先，不再关闭即全量拉云端）
+            vm.scheduleAutoSync()
         }) { tx in
             TransactionEditView(transaction: tx, mode: .edit)
         }
         .sheet(item: $duplicating, onDismiss: {
-            // 复制落库后刷新首页列表与区间汇总
-            Task { await vm.load() }
+            // 复制落库后：5 秒防抖同步
+            vm.scheduleAutoSync()
         }) { tx in
             TransactionEditView(transaction: tx, mode: .duplicate)
         }
         .sheet(item: $detail, onDismiss: {
-            // 从详情页内部编辑/复制后，关闭详情时刷新
-            Task { await vm.load() }
+            // 从详情页内部编辑/复制后，关闭详情时安排同步
+            vm.scheduleAutoSync()
         }) { tx in
             TransactionDetailView(transaction: tx, onChanged: {
-                Task { await vm.load() }
+                vm.scheduleAutoSync()
             })
         }
         .task {
-            await ServerSettings.shared.loadIfNeeded()
-            // 与云端同步背景图（Web 端设置的背景图原生共用）；数据请求与它并行，
-            // 月列表缓存在 load() 内部先行渲染（冷启动/切月都生效）
+            // 服务器特性开关 / 背景图同步都走网络，与首页数据并行：
+            // 本地账本不依赖它们，首页先用本机副本渲染，不再被 server_settings
+            // 的重试（最长 ~27s）卡在骨架屏
+            async let settingsReady: Void = ServerSettings.shared.loadIfNeeded()
             async let bgSync: Void = HomeBackground.syncFromCloud()
             await vm.load()
             // 首屏账单数据就绪（用户体验意义上的「可用」时刻）
@@ -1215,14 +1240,24 @@ struct TransactionsView: View {
             }
             syncWidgetSnapshot(expense: vm.monthExpenseCents, income: vm.monthIncomeCents)
             await bgSync
+            await settingsReady
         }
         .onReceive(NotificationCenter.default.publisher(for: .homeBackgroundChanged)) { _ in
             // 切背景图后刷新汇总卡底图
             backgroundToken = UUID()
         }
         .onReceive(NotificationCenter.default.publisher(for: .transactionsChanged)) { _ in
-            // 加号长按菜单等别的入口落库了交易（如 AI 识图批量添加）→ 刷新首页
-            Task { await vm.load() }
+            // 任何入口落库/删除交易（加号、识图批量、语音、再记）：
+            // 不立刻全量拉云端（弱网下很卡），统一 5 秒防抖后同步一次
+            vm.scheduleAutoSync()
+        }
+        // 回前台：本机副本先顶上；距上次同步超过 60 秒才补一次后台刷新
+        .onChange(of: scenePhase) { phase in
+            guard phase == .active, vm.hasLoadedOnce else { return }
+            if let last = LocalLedgerStore.shared.lastSyncAt,
+               Date().timeIntervalSince(last) > 60 {
+                vm.scheduleAutoSync(after: 1)
+            }
         }
         // 跨 Tab 跳转：统计页「查看账单明细」等 → 应用筛选并原生 push 账单列表页
         .onChange(of: router.pendingTransactionFilter) { request in
@@ -1286,8 +1321,9 @@ struct TransactionsView: View {
 
             Spacer()
 
-            // 右侧图标组：日历（筛选/搜索入口已移入账单列表页；加号与底栏重复也移除）
+            // 右侧图标组：同步 + 日历（筛选/搜索入口已移入账单列表页；加号与底栏重复也移除）
             HStack(spacing: 6) {
+                syncBarButton
                 iconBarButton(
                     icon: "calendar",
                     active: showCalendar
@@ -1324,6 +1360,52 @@ struct TransactionsView: View {
                 )
         }
         .buttonStyle(.plain)
+    }
+
+    /// 右上角同步按钮：手机本地优先，点一下立即与 NAS 同步；同步中图标持续旋转。
+    /// 记账后也会自动同步（5 秒防抖），这个按钮是「我就要现在刷」的手动兜底。
+    /// 颜色：同步中=品牌色，最近一次失败=橙色（此时展示的是本机旧数据）。
+    private var syncBarButton: some View {
+        Button {
+            Task { await vm.syncNow() }
+        } label: {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundColor(syncTint)
+                .rotationEffect(.degrees(refreshSpinning ? 360 : 0))
+                .frame(width: 34, height: 34)
+                .background(
+                    Circle()
+                        .fill(spinActive
+                              ? Theme.brand.opacity(0.14)
+                              : (vm.syncFailed ? Color.orange.opacity(0.16) : Color.primary.opacity(0.05)))
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(spinActive)
+        .onAppear { updateSpin() }
+        .onChange(of: vm.isSyncing) { _ in updateSpin() }
+        .onChange(of: vm.isLoading) { _ in updateSpin() }
+    }
+
+    private var syncTint: Color {
+        if spinActive { return Theme.brand }
+        return vm.syncFailed ? .orange : HomePalette.ink
+    }
+
+    /// 同步按钮是否处于「工作中」（首拉或后台同步都算）
+    private var spinActive: Bool { vm.isSyncing || vm.isLoading }
+
+    /// 旋转动画：同步期间持续转圈，结束轻轻停住（参考原悬浮刷新按钮）
+    private func updateSpin() {
+        if spinActive {
+            refreshSpinning = false
+            withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                refreshSpinning = true
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) { refreshSpinning = false }
+        }
     }
 
     /// AI 识图 / 语音记账入口：一行两条横向紧凑按钮。
