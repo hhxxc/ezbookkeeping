@@ -5,3 +5,8 @@
 *.yml text eol=lf
 *.yaml text eol=lf
 Dockerfile text eol=lf
+# PDF / PNG 图标是二进制资源，禁止换行符转换：
+# 我们生成的 PDF 内容流全是 ASCII 的路径指令、不含 NUL 字节，git 会误判为文本，
+# 一旦被 autocrlf 插入 CR，/Length 与实际字节数失配，Xcode 将无法解析。
+*.pdf binary
+*.png binary

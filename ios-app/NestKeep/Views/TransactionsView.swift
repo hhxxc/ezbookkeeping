@@ -1081,8 +1081,8 @@ struct TransactionsView: View {
                             openListPage()
                         } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 14, weight: .medium))
+                                // 自绘放大镜 17pt（等效原 SF 14pt 字形约 13pt）
+                                Image.homeIcon("fn-search", size: 17)
                                     .foregroundColor(.secondary)
                                 Text("搜索备注 / 金额 / 分类 / 账户")
                                     .font(.system(size: 15))
@@ -1354,7 +1354,7 @@ struct TransactionsView: View {
             HStack(spacing: 6) {
                 syncBarButton
                 iconBarButton(
-                    icon: "calendar",
+                    icon: "fn-calendar",
                     active: showCalendar
                 ) {
                     showCalendar = true
@@ -1379,8 +1379,8 @@ struct TransactionsView: View {
     /// 顶部工具行的单个胶囊图标按钮
     private func iconBarButton(icon: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .medium))
+            // 自绘矢量图标，18pt（原 SF 15pt 字号字形约 13pt，此处墨迹 14.1pt，视觉持平）
+            Image.homeIcon(icon, size: 18)
                 .foregroundColor(active ? Theme.brand : HomePalette.ink)
                 .frame(width: 34, height: 34)
                 .background(
@@ -1400,18 +1400,28 @@ struct TransactionsView: View {
         Button {
             Task { await vm.syncNow() }
         } label: {
-            Image(systemName: syncStatusIcon)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundColor(syncTint)
-                // 只有「正在同步」的循环箭头需要转，云图标静止（360°=回到原位，无视觉差）
-                .rotationEffect(.degrees(refreshSpinning ? 360 : 0))
-                .frame(width: 34, height: 34)
-                .background(
-                    Circle()
-                        .fill(spinActive
-                              ? Theme.brand.opacity(0.14)
-                              : (vm.syncFailed ? Color.orange.opacity(0.16) : Color.primary.opacity(0.05)))
-                )
+            // 三个静态态走自绘云；「同步中」保留系统循环箭头（规格 §4 例外 E1-a）。
+            // 理由：旋转动画要求图形旋转对称，云形不满足——整体旋转会让云歪着扭一圈；
+            // 而循环箭头本身旋转对称，转动即是语义，是全平台最强的「进行中」信号。
+            Group {
+                if let asset = syncStatusAssetName {
+                    Image.homeIcon(asset, size: 18)
+                } else {
+                    // 只有循环箭头需要转，云图标静止（旋转已从外层移进本分支，
+                    // 避免同步结束时云跟着回转 360°）
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 16, weight: .medium))
+                        .rotationEffect(.degrees(refreshSpinning ? 360 : 0))
+                }
+            }
+            .foregroundColor(syncTint)
+            .frame(width: 34, height: 34)
+            .background(
+                Circle()
+                    .fill(spinActive
+                          ? Theme.brand.opacity(0.14)
+                          : (vm.syncFailed ? Color.orange.opacity(0.16) : Color.primary.opacity(0.05)))
+            )
         }
         .buttonStyle(.plain)
         .disabled(spinActive)
@@ -1420,12 +1430,12 @@ struct TransactionsView: View {
         .onChange(of: vm.isLoading) { _ in updateSpin() }
     }
 
-    /// 云端同步状态图标（SF Symbols 1.0 均可用）
-    private var syncStatusIcon: String {
-        if spinActive { return "arrow.triangle.2.circlepath" }
-        if vm.syncFailed { return "exclamationmark.icloud" }
-        if LocalLedgerStore.shared.lastSyncAt == nil { return "icloud" }
-        return "checkmark.icloud"
+    /// 云端同步状态图标名（自绘三态）。返回 nil = 同步中，由系统旋转箭头接管
+    private var syncStatusAssetName: String? {
+        if spinActive { return nil }
+        if vm.syncFailed { return "sync-cloud-alert" }
+        if LocalLedgerStore.shared.lastSyncAt == nil { return "sync-cloud" }
+        return "sync-cloud-check"
     }
 
     private var syncTint: Color {
@@ -1454,10 +1464,10 @@ struct TransactionsView: View {
     /// 压缩为「图标徽章 + 标题同行」的 48pt 矮条后整页收进一屏
     private var aiEntryRow: some View {
         HStack(spacing: 12) {
-            entryButton(title: "AI 识图", icon: "camera.fill") {
+            entryButton(title: "AI 识图", icon: "fn-ai-scan") {
                 aiFlow.start()
             }
-            entryButton(title: "语音记账", icon: "mic.fill") {
+            entryButton(title: "语音记账", icon: "fn-voice") {
                 voiceFlow.start()
             }
         }
@@ -1468,8 +1478,8 @@ struct TransactionsView: View {
                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
+                // 自绘矢量图标 18pt 落在 30pt 徽章内（徽章留白 6pt 四边）
+                Image.homeIcon(icon, size: 18)
                     .foregroundColor(Theme.brand)
                     .frame(width: 30, height: 30)
                     .background(Theme.brand.opacity(0.13))
@@ -1525,8 +1535,8 @@ struct TransactionsView: View {
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) { vm.hideAmounts.toggle() }
                 } label: {
-                    Image(systemName: vm.hideAmounts ? "eye.slash.fill" : "eye.fill")
-                        .font(.system(size: 16))
+                    // 自绘眼睛 18pt：睁眼=实心瞳孔 + 线性眼睑；闭眼=眼睑在斜线处真断开
+                    Image.homeIcon(vm.hideAmounts ? "card-eye-off" : "card-eye", size: 18)
                         .foregroundColor(secondaryText)
                         .contentShape(Rectangle())
                 }
@@ -1601,8 +1611,8 @@ struct TransactionsView: View {
         .overlay(alignment: .topTrailing) {
             // 换背景图入口（对应 Web 的 `.home-card-gallery-btn`：30×30、圆角 8）
             Button { showBackgroundSheet = true } label: {
-                Image(systemName: "photo.on.rectangle")
-                    .font(.system(size: 17))
+                // 自绘相框 19pt（等效原 SF 17pt 字形约 15pt），30×30 按钮内居中
+                Image.homeIcon("fn-photo", size: 19)
                     .foregroundColor(hasBG ? Color.white.opacity(0.85) : Color.black.opacity(0.35))
                     .frame(width: 30, height: 30)
                     .background(hasBG ? Color.black.opacity(0.30) : Color.black.opacity(0.04))
@@ -1898,7 +1908,7 @@ struct BillListPageView: View {
                                 .scaleEffect(0.65)
                                 .frame(width: 20, height: 20)
                         } else {
-                            Image(systemName: "magnifyingglass").foregroundColor(.secondary)
+                            Image.homeIcon("fn-search", size: 20).foregroundColor(.secondary)
                         }
                         TextField("搜索备注 / 金额 / 分类 / 账户", text: $vm.searchKeyword)
                             .textFieldStyle(.plain)

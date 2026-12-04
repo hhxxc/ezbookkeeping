@@ -242,3 +242,28 @@ struct AmountTweenLabel: View, Animatable {
     }
 }
 
+// MARK: - 自绘图标统一取用
+
+extension Image {
+    /// 主页图标（Assets.xcassets/HomeIcons）的统一取用方式。
+    ///
+    /// 资源规格：24×24pt 画布、2.0pt 线宽、透明底、Template 渲染意图（见
+    /// design/ui-icons/NestKeep-主页图标规格.md）。这里只负责三件事：
+    ///   - `renderingMode(.template)` 强制忽略图片自身颜色，交给 foregroundColor 染色
+    ///     （Assets 里已配 template-rendering-intent，此处是双保险，防止某张漏配导致暗色下变黑块）
+    ///   - `resizable + scaledToFit` 让 PDF 矢量按目标尺寸重绘而非位图拉伸
+    ///   - 显式 `frame` 取代原来的 `.font(.system(size:))`——自绘图标没有字体度量，尺寸必须写死
+    ///
+    /// - Parameters:
+    ///   - name: 资源名（`tab-detail` / `fn-ai-scan` / `sync-cloud-check` …）
+    ///   - size: 显示边长，单位 pt。底栏 22 / 加号 26 / 入口与顶栏 18
+    static func homeIcon(_ name: String, size: CGFloat) -> some View {
+        Image(name)
+            .renderingMode(.template)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: size, height: size)
+    }
+}
+

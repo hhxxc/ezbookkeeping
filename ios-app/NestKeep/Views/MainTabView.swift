@@ -18,14 +18,16 @@ enum MainTab: Int, CaseIterable {
         }
     }
 
-    /// 手机端 Web 的图标（Framework7 iOS 图标 → SF Symbols 近似映射）
+    /// 自绘图标资源名（Assets.xcassets/HomeIcons）
+    /// 语义：详情=明细行 / 账户=钱包 / 加号=十字 / 统计=三柱 / 设置=8 齿齿轮
+    /// 规格见 design/ui-icons/NestKeep-主页图标规格.md
     var icon: String {
         switch self {
-        case .list: return "list.bullet"          // f7: square_list
-        case .accounts: return "creditcard"       // f7: creditcard
-        case .add: return "plus"                  // f7: plus
-        case .statistics: return "chart.pie"      // f7: chart_pie
-        case .settings: return "gearshape"        // f7: gear_alt
+        case .list: return "tab-detail"           // 原 SF: list.bullet
+        case .accounts: return "tab-accounts"     // 原 SF: creditcard（改钱包：账户含现金/余额/投资）
+        case .add: return "tab-add"               // 原 SF: plus
+        case .statistics: return "tab-statistics" // 原 SF: chart.pie（改三柱：饼图在 22pt 扇区会糊）
+        case .settings: return "tab-settings"     // 原 SF: gearshape
         }
     }
 }
@@ -281,9 +283,9 @@ struct MainTabBar: View {
             // 无动画即时切换（用户要求底栏点击不要动画）
             selection = tab
         } label: {
-            VStack(spacing: 3) {
-                Image(systemName: tab.icon)
-                    .font(.system(size: 20, weight: .medium))
+            VStack(spacing: 2) {
+                // 自绘矢量图标：22pt（原 SF 20pt 字号字形约 17pt，此处墨迹 16pt，视觉持平）
+                Image.homeIcon(tab.icon, size: 22)
                 Text(tab.title)
                     .font(.system(size: 10, weight: .medium))
             }
@@ -300,8 +302,10 @@ struct MainTabBar: View {
         Button {
             onAddTap()
         } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 22, weight: .semibold))
+            // 自绘加号：26pt（源图线宽 2.6pt，缩到 26 后视觉 2.82pt）
+            // 原 SF "plus" 22pt semibold 字形约 17pt，此处墨迹 16.9pt，视觉持平；
+            // 白字压在渐变实心圆上，线宽必须比其余图标粗，否则会被底色吃掉重量
+            Image.homeIcon("tab-add", size: 26)
                 .foregroundColor(.white)
                 .frame(width: 42, height: 42)
                 .background(
