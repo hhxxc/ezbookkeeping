@@ -1126,6 +1126,35 @@ struct TransactionsView: View {
                 }
                 // 首页隐藏系统导航栏（自绘顶栏替代）；推入的二级页会自动显示导航栏
                 .navigationBarHidden(true)
+                // 右下角悬浮同步按钮（习惯入口，勿删）：点一下立即与 NAS 同步，
+                // 同步中图标旋转并禁用防连点；与右上角小图标共用同一状态
+                // （右上角只在总览态可见，这里也只在总览态显示，避免遮挡二级页）
+                .overlay(alignment: .bottomTrailing) {
+                    if !showListPage && !showCalendar {
+                        Button {
+                            Task { await vm.syncNow() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundColor(.white)
+                                .rotationEffect(.degrees(refreshSpinning ? 360 : 0))
+                                .frame(width: 46, height: 46)
+                                .background(
+                                    Circle()
+                                        .fill(vm.syncFailed && !spinActive ? Color.orange : Theme.brand)
+                                        .shadow(color: Theme.brand.opacity(0.35), radius: 8, x: 0, y: 4)
+                                )
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(spinActive)
+                        .opacity(spinActive ? 0.7 : 1)
+                        // 底栏内容高度 + 底部安全区 + 呼吸空间，避免被底栏/Home 指示条遮挡
+                        .padding(.trailing, 17)
+                        .padding(.bottom, tabBarInset + ScreenMetrics.bottomSafeInset + 14)
+                        .transition(.opacity)
+                    }
+                }
             }
             .refreshable { await vm.load() }
             // 返回首页后复位搜索聚焦标记，下次普通点汇总卡不再弹键盘；
