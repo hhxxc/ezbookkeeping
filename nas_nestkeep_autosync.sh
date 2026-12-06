@@ -15,6 +15,8 @@
 #   - 零凭据：只读 Docker Hub 公开 API + docker pull 公开镜像
 #   - 首次运行只记录基线，不解包
 #   - 网络查询失败静默跳过，下轮重试；解包失败不更新基线，下轮自动重试
+#   - 版本递增保护：镜像站可能返回旧缓存，候选清单版本不高于已发布版本时跳过发布，
+#     避免把 App 更新清单/安装包降级
 #   - 与手动发版脚本 nas_publish_nestkeep.py 不冲突：同目录、按文件覆盖
 #
 # 手动检查：bash /volume2/docker/ezbk/nestkeep_autosync.sh && tail nk_autosync.log
@@ -203,6 +205,91 @@ while IFS= read -r ipa_name; do
 done <<< "$(manifest_ipa_names "$STAGING")"
 if [ "$CHECK_OK" -ne 1 ]; then
     mark_fail "镜像清单引用的 IPA 缺失或损坏"
+    rm -rf "$STAGING"
+    exit 1
+fi
+
+# 3.5 版本递增保护：镜像站可能返回旧缓存（2026-12-06 实测某镜像站曾长时间滞后），
+#     若把旧镜像当成新版本发布，会把 App 更新清单和安装包降级（手机端表现为
+#     「版本倒退」或更新反复消失）。这里逐清单按**同名文件**比较版本：
+#       - 候选 > 已发布 / 首次发布 → 允许发布
+#       - 候选 == 已发布         → 同一版本（重复拉取），跳过
+#       - 候选 <  已发布         → 跳过，防止降级
+#     dev 与 stable 的版本号各自独立推进，必须按同名清单比较，不能跨变体取最大。
+manifest_version() {
+    grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' "$1" 2>/dev/null \
+        | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'
+}
+
+# 语义版本比较：$1 > $2 返回 0；否则返回 1；任一不是三段纯数字返回 2
+semver_gt() {
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        na = split(a, x, "."); nb = split(b, y, ".")
+        if (na != 3 || nb != 3) exit 2
+        for (i = 1; i <= 3; i++) {
+            if (x[i] !~ /^[0-9]+$/ || y[i] !~ /^[0-9]+$/) exit 2
+            if (x[i] + 0 > y[i] + 0) exit 0
+            if (x[i] + 0 < y[i] + 0) exit 1
+        }
+        exit 1
+    }'
+}
+
+HAS_NEWER=0
+HAS_OLDER=0
+while IFS= read -r manifest; do
+    [ -n "$manifest" ] || continue
+    base=$(basename "$manifest")
+    new_version=$(manifest_version "$manifest")
+    if [ -z "$new_version" ]; then
+        log "ERROR: $base 缺少 version 字段，基线未更新，下轮重试"
+        mark_fail "候选清单缺少版本号"
+        rm -rf "$STAGING"
+        exit 1
+    fi
+
+    current_file="$DATA_DIR/$base"
+    current_version=""
+    [ -f "$current_file" ] && current_version=$(manifest_version "$current_file")
+
+    if [ -z "$current_version" ]; then
+        log "版本检查：$base 首次发布 $new_version"
+        HAS_NEWER=1
+        continue
+    fi
+
+    semver_gt "$new_version" "$current_version"
+    case $? in
+        0)
+            log "版本检查：$base 候选 $new_version > 已发布 $current_version"
+            HAS_NEWER=1
+            ;;
+        2)
+            log "WARN: $base 版本号格式异常（候选 $new_version / 已发布 $current_version），按不递增处理"
+            HAS_OLDER=1
+            ;;
+        *)
+            if [ "$new_version" = "$current_version" ]; then
+                log "版本检查：$base 候选与已发布同为 $new_version，跳过"
+            else
+                log "WARN: $base 候选 $new_version 低于已发布 $current_version，跳过（防镜像站旧缓存降级）"
+                HAS_OLDER=1
+            fi
+            ;;
+    esac
+done <<< "$(ls "$STAGING"/latest*.json 2>/dev/null)"
+
+if [ "$HAS_NEWER" -ne 1 ]; then
+    log "未发布：候选清单没有更高版本（当前镜像可能是镜像站旧缓存），基线更新为 $REMOTE"
+    rm -rf "$STAGING"
+    echo "$REMOTE" > "$DIGEST_FILE"
+    mark_ok
+    exit 0
+fi
+
+if [ "$HAS_OLDER" -eq 1 ]; then
+    # 同一镜像里出现「有的比已发布新、有的旧」：源数据不一致，宁可等下轮也不混着发
+    log "WARN: 候选清单同时存在低版本与高版本，跳过发布（基线未更新，下轮重试）"
     rm -rf "$STAGING"
     exit 1
 fi
