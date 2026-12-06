@@ -226,6 +226,8 @@ final class TransactionEditViewModel: ObservableObject {
         let utcOffset = (TimeZone(identifier: timeZoneIdentifier) ?? .current).secondsFromGMT(for: date) / 60
         isLoading = true
         error = nil
+        /// 本次新增成功的交易（add.json 返回含真实 id 的完整对象），用于本地优先渲染
+        var createdTransactions: [Transaction] = []
 
         do {
             let tagIdList = Array(selectedTagIds)
@@ -285,16 +287,28 @@ final class TransactionEditViewModel: ObservableObject {
                     geoLocation: geoLocation,
                     clientSessionId: clientSessionId
                 )
-                let _: EmptyResult = try await APIClient.shared.request(
+                let created: Transaction = try await APIClient.shared.request(
                     "/api/v1/transactions/add.json", method: .POST, body: req
                 )
+                // add.json 返回的是创建后的完整交易（含服务端 id）；原来解 EmptyResult 白丢，
+                // 页面只能等 5 秒防抖后的整月同步才看得到这笔
+                createdTransactions = [created]
             }
             isLoading = false
             // 交易落库改变账户余额 → 失效账户缓存（AppDataStore 也监听 transactionsChanged，此处直接调用更可靠）
             AppDataStore.shared.invalidateAccounts()
+            // 本地优先：先把新交易并进本机副本，首页/账单列表收到通知即可重渲染
+            // （后台同步随后用服务端整月数据覆盖，最终以服务端为准）
+            if !createdTransactions.isEmpty {
+                LocalLedgerStore.shared.insertTransactions(createdTransactions)
+            }
             // 广播变更：首页/账单列表等监听者自动刷新（中央加号新增的 sheet 没有
-            // onDismiss 钩子，靠这里才能让背后页面及时更新；「再记」keepOpen 同样依赖）
-            NotificationCenter.default.post(name: .transactionsChanged, object: nil)
+            // onDismiss 钩子，靠这里才能让背后页面及时更新；「再记」keepOpen 同样依赖）。
+            // 带 userInfo 时接收方会立即渲染新增交易，不带（编辑/删除）则只安排后台同步
+            let userInfo: [AnyHashable: Any]? = createdTransactions.isEmpty
+                ? nil
+                : [Notification.Name.transactionsChangedAddedKey: createdTransactions]
+            NotificationCenter.default.post(name: .transactionsChanged, object: nil, userInfo: userInfo)
             if keepOpen {
                 resetForNextEntry()
             } else {

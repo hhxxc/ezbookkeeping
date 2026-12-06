@@ -325,8 +325,12 @@ final class TransactionsViewModel: ObservableObject {
     /// 随后照旧安排后台同步，用服务端数据覆盖（服务端为准）。
     func handleTransactionsChanged(added: [Transaction]) {
         if !added.isEmpty {
-            _ = hydrateFromLocal()
-            applyOptimisticOverview(additions: added)
+            // 仅当当前月已有本机副本时才走本地重渲染：hydrateFromLocal 在没有副本时
+            // 会清空列表（切月语义），用在通知路径上会把刚拉好的列表误清成空页
+            if LocalLedgerStore.shared.items(year: year, month: month) != nil {
+                _ = hydrateFromLocal()
+                applyOptimisticOverview(additions: added)
+            }
         }
         scheduleAutoSync()
     }
@@ -383,7 +387,12 @@ final class TransactionsViewModel: ObservableObject {
 
     /// 立即同步（右上角旋转按钮触发）
     func syncNow() async {
-        guard !isSyncing, !isLoading else { return }
+        guard !isSyncing, !isLoading else {
+            // 正忙时直接丢弃会让防抖后的那次刷新永久丢失（新增/记账后页面不更新）；
+            // 改为稍后补一轮，等当前请求结束再拉
+            scheduleAutoSync(after: 1.5)
+            return
+        }
         await load(includeAmounts: true)
     }
 
