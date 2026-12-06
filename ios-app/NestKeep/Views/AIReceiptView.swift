@@ -20,11 +20,37 @@ final class AIReceiptViewModel: ObservableObject {
     @Published var previewCount = 0
     @Published var accounts: [Account] = []
     @Published var categories: [TransactionCategory] = []
+    /// 页面正在关闭（用户点了返回 / 全部落库完成）。
+    /// 置位后一切 @Published 回写都要丢弃：iOS 15 上 sheet 的 dismiss 转场期间
+    /// 若内容仍在重绘（识别进度每完成一张图刷一次），UIKit 的 modal 转场会卡在中间，
+    /// 留下一个**全屏的 transition 容器**——其 view 已不在 window 层级上，但仍挂在
+    /// root 的 presentation 链上，吃掉所有触摸。表现就是「返回后整个页面点不动」，
+    /// 连底栏和滚动都失效，只能杀 App 重启。
+    private(set) var isTearingDown = false
+
+    /// 进入关闭流程：立刻停掉一切会触发重绘的回写（不等网络返回）。
+    /// 调用后界面从「转圈」变为静止，再收 sheet 就不会有转场竞争。
+    func beginTeardown() {
+        guard !isTearingDown else { return }
+        isTearingDown = true
+        isLoading = false
+        isAdding = false
+        progressText = ""
+    }
+
+    /// 只置标志、不写 UI 状态。视图已开始收起时用（如 onDisappear）——
+    /// 此时再写 @Published 等于在转场中重绘，正是要避免的动作。
+    func markTeardown() {
+        isTearingDown = true
+    }
 
     func loadRefData() async {
         // 走共享缓存（识图落库与记账页共用同一份引用数据）
-        accounts = (try? await AppDataStore.shared.getAccounts()) ?? []
-        categories = (try? await AppDataStore.shared.getCategories()) ?? []
+        let loadedAccounts = (try? await AppDataStore.shared.getAccounts()) ?? []
+        let loadedCategories = (try? await AppDataStore.shared.getCategories()) ?? []
+        guard !isTearingDown else { return }
+        accounts = loadedAccounts
+        categories = loadedCategories
     }
 
     /// 语音记账等入口直接带入的解析结果（跳过识别，进确认/落库流程）
@@ -106,7 +132,7 @@ final class AIReceiptViewModel: ObservableObject {
     /// （Promise.allSettled），后端扛得住；这里限 4 是为了别把 8Mbps 隧道上行和上游
     /// 模型限流一次打满（总上传字节不变，并发只让「模型等待」重叠）
     func recognizeAll(_ images: [Data]) async {
-        guard !images.isEmpty else { return }
+        guard !images.isEmpty, !isTearingDown else { return }
         lastImages = images
         isLoading = true
         error = nil
@@ -133,7 +159,10 @@ final class AIReceiptViewModel: ObservableObject {
                 perImage[outcome.index] = outcome.items
                 failureMessages[outcome.index] = outcome.message
                 finished += 1
-                progressText = total > 1 ? "已识别 \(finished)/\(total)…" : "识别中…"
+                // 关闭中：不再刷新进度文案（每次写入都会重绘 sheet，转场期间重绘会把转场卡死）
+                if !isTearingDown {
+                    progressText = total > 1 ? "已识别 \(finished)/\(total)…" : "识别中…"
+                }
                 if nextIndex < total {
                     let index = nextIndex
                     nextIndex += 1
@@ -141,6 +170,10 @@ final class AIReceiptViewModel: ObservableObject {
                 }
             }
         }
+
+        // 页面已关闭（用户识别中点返回）：结果一律不回写，
+        // 避免对正在收起的 sheet 触发重绘（同上，会导致整页触摸失效）
+        guard !isTearingDown else { return }
 
         isLoading = false
         progressText = ""
@@ -246,7 +279,7 @@ final class AIReceiptViewModel: ObservableObject {
     /// 弱网隧道下点确认后不再逐条排队等待。
     func addSelected() async -> Int {
         let targets = results.filter { selectedIds.contains($0.id) }
-        guard !targets.isEmpty else { return 0 }
+        guard !targets.isEmpty, !isTearingDown else { return 0 }
 
         isAdding = true
         error = nil
@@ -292,6 +325,9 @@ final class AIReceiptViewModel: ObservableObject {
         }
 
         isAdding = false
+
+        // 落库途中用户已关闭页面：只保留事务结果，不再回写 UI
+        guard !isTearingDown else { return success }
 
         // 成功的移出列表；失败的保留并取消勾选（避免重复提交）
         results.removeAll { item in !failedItems.contains { $0.id == item.id } }
@@ -421,8 +457,14 @@ struct AIReceiptView: View {
     var initialImages: [Data] = []
     /// 语音记账等入口预填的解析结果；非空时进页直接进确认/落库流程
     var initialResults: [ReceiptRecognizer.Recognized] = []
+    /// 宿主注入的关闭动作（识别页本身就是一层 sheet，关闭同样走 UIKit 单一路径）。
+    /// 不用纯 @Environment(\.dismiss)：iOS 15 下 sheet 内还嵌着识别结果的编辑/金额 sheet 时，
+    /// dismiss 的解析目标会退化为「最近一次 presentation」，容易关错层或关两次。
+    var onClose: (() -> Void)? = nil
     @StateObject private var vm = AIReceiptViewModel()
     @Environment(\.dismiss) private var dismiss
+    /// 关闭防重入：连点「返回」会 dismiss 两次，iOS 15 上同样会把转场卡在中间
+    @State private var isClosing = false
     /// 点 ✎ → 打开预填的新增交易页修正
     @State private var editing: ReceiptRecognizer.Recognized?
     /// 编辑页保存成功后要移除的结果项（onDismiss 时清除）
@@ -557,7 +599,7 @@ struct AIReceiptView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("返回") { dismiss() }
+                    Button("返回") { closePage() }
                 }
             }
             // iOS 15 系统导航栏安全区坑（详见项目记忆）：NavigationView 必须显式 .stack
@@ -602,6 +644,42 @@ struct AIReceiptView: View {
                 }
                 await _ref
             }
+            // 兜底：任何路径把页面收掉（下拉、外部 dismiss、父级状态变化）后，
+            // 只置标志不再写 UI 状态，确保识别任务不会往已销毁的视图回写
+            .onDisappear {
+                vm.markTeardown()
+                // 交互式下拉关闭没走 closePage：补一次健康检查，
+                // 万一转场残留也能自己恢复，不必重启 App
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    AIReceiptFlow.healStuckPresentation()
+                }
+            }
+        }
+    }
+
+    /// 关闭页面：返回按钮 / 全部落库成功后自动收。
+    ///
+    /// 必须「先停刷新，再等一帧，最后才 dismiss」——这是识别中返回会整页点不动的根因修复：
+    /// 识别中每完成一张图都会写 progressText 触发重绘，若这期间开始 modal 收起转场，
+    /// iOS 15 的 UIKit 转场会被打断并卡住，window 上留下一个全屏的过渡容器
+    /// （其 view 已不在层级里，但仍挂在 root 的 presentation 链上），所有触摸被它吞掉，
+    /// 连底栏和滚动都失效，只能杀 App。识别完再返回就不复现，正是这个时序差异。
+    private func closePage() {
+        guard !isClosing else { return }
+        isClosing = true
+        vm.beginTeardown()
+        // 让「转圈消失」这一帧先落到屏幕上，再开始收起动画
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            if let onClose {
+                onClose()
+            } else {
+                dismiss()
+            }
+            // 万一转场还是被打断（弱网下网络回调仍可能插入主队列），
+            // 兜底做一次 health check，清掉残留的幽灵 presentation，不必重启 App
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                AIReceiptFlow.healStuckPresentation()
+            }
         }
     }
 
@@ -613,7 +691,7 @@ struct AIReceiptView: View {
                     let added = await vm.addSelected()
                     if added > 0 && vm.results.isEmpty {
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
-                        dismiss()
+                        closePage()
                     }
                 }
             } label: {
@@ -786,6 +864,30 @@ final class AIReceiptFlow: ObservableObject {
         images = datas
         showReceipt = true
     }
+
+    /// 收起识别页（由页面内的关闭动作驱动，保证只走这一条路径）
+    func finish() {
+        showReceipt = false
+    }
+
+    /// iOS 15 兜底自愈：modal 转场被打断时，root 上可能残留一个 presentation——
+    /// 它的 view 已经不在任何 window 上，却仍然是 `presentedViewController`。
+    /// 这个全屏过渡容器会吞掉所有触摸（表现为「整页点不动，只能杀 App」）。
+    /// 检测到就无动画强制收尾，让用户不必重启。
+    /// 判定条件刻意从严（无转场进行中 + 无嵌套 + view 不在屏上），避免误关正常 sheet。
+    @MainActor
+    static func healStuckPresentation() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.first { $0.activationState == .foregroundActive }?.keyWindow
+            ?? scenes.flatMap { $0.windows }.first
+        guard let root = window?.rootViewController,
+              let ghost = root.presentedViewController,
+              !ghost.isBeingDismissed,
+              ghost.transitionCoordinator == nil,
+              ghost.presentedViewController == nil,
+              ghost.view.window == nil else { return }
+        root.dismiss(animated: false)
+    }
 }
 
 /// 两个入口（首页 AI 卡片 / 加号长按菜单）共用的 sheet：
@@ -798,7 +900,9 @@ struct AIReceiptFlowModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: $flow.showReceipt, onDismiss: { onReceiptDismiss?() }) {
-                AIReceiptView(initialImages: flow.images)
+                // 关闭统一走 flow（页面内 closePage 会先停识别刷新再收），
+                // 避免识别中返回时转场被重绘打断，留下吃触摸的过渡层
+                AIReceiptView(initialImages: flow.images, onClose: { flow.finish() })
             }
     }
 }

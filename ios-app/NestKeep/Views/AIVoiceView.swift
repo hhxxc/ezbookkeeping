@@ -96,6 +96,11 @@ final class AIVoiceFlow: ObservableObject {
             self?.showResults = true
         }
     }
+
+    /// 收起结果确认页（页面内关闭动作驱动，只走这一条路径）
+    func finishResults() {
+        showResults = false
+    }
 }
 
 /// 两个入口（首页语音卡 / 加号长按菜单）共用的 sheet 组合：
@@ -111,7 +116,9 @@ struct AIVoiceFlowModifier: ViewModifier {
                 AIVoiceView { results in flow.handleParsed(results) }
             }
             .sheet(isPresented: $flow.showResults, onDismiss: { onResultsDismiss?() }) {
-                AIReceiptView(initialResults: flow.parsedResults)
+                // 与识图入口同一关闭路径：先停识别/落库刷新再收 sheet
+                AIReceiptView(initialResults: flow.parsedResults,
+                              onClose: { flow.finishResults() })
             }
     }
 }
