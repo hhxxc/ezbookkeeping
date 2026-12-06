@@ -35,6 +35,11 @@ final class VoiceTranscriber: NSObject, ObservableObject {
     private var finalizeTimer: Timer?
     /// 是否已预热（授权已请求、recognizer 已建好）
     private var prepared = false
+    /// 输入节点上是否装着 tap：`removeTap` 对未安装 tap 的 bus 调用会崩，
+    /// 关闭路径（可能没录过音/已 stop 过）必须靠这个幂等判断，不能无条件移除
+    private var tapInstalled = false
+    /// 是否已被关闭流程中止：cancel 后仍可能有识别回调抵达，一律丢弃
+    private(set) var isAborted = false
 
     /// 进入语音页即调用：提前触发系统语音识别授权（首次会弹框）并建好 recognizer。
     /// 幂等；真正的录音在按住 `start()` 时才发生，这里不占用麦克风。
@@ -53,6 +58,7 @@ final class VoiceTranscriber: NSObject, ObservableObject {
 
     func start(base: String = "") {
         guard !isRecording else { return }
+        isAborted = false
         error = nil
         baseTranscript = base
         transcript = base
@@ -114,6 +120,7 @@ final class VoiceTranscriber: NSObject, ObservableObject {
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             self?.recognitionRequest?.append(buffer)
         }
+        tapInstalled = true
 
         audioEngine.prepare()
         do {
@@ -128,6 +135,9 @@ final class VoiceTranscriber: NSObject, ObservableObject {
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, taskError in
             Task { @MainActor in
                 guard let self else { return }
+                // 已被关闭流程中止：cancel 之后仍可能有一两个回调抵达，
+                // 此时写 transcript/error 就是在转场中重绘（iOS 15 会把转场卡死）
+                guard !self.isAborted else { return }
 
                 if let result = result {
                     let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -183,8 +193,42 @@ final class VoiceTranscriber: NSObject, ObservableObject {
         if audioEngine.isRunning {
             audioEngine.stop()
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
+        if tapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         recognitionRequest = nil
+    }
+
+    /// 页面关闭时直接中止：不上屏、不等 final，立刻释放麦克风与识别任务。
+    /// 用户点返回就不该再有转写在后台跑——否则已收起的 sheet 还会被回写，
+    /// 正是 iOS 15 上「关闭时内容仍在刷新」把 modal 转场卡死的那类场景。
+    func abort() {
+        releaseCapture()
+        isRecording = false
+        isFinalizing = false
+    }
+
+    /// 只释放采集资源、不改任何 @Published 状态。
+    /// 供「视图已开始收起」的场景用：此时再写状态等于在转场中重绘，正是要避免的动作。
+    func releaseCapture() {
+        isAborted = true
+        finalizeTimer?.invalidate()
+        finalizeTimer = nil
+        maxDurationTimer?.invalidate()
+        maxDurationTimer = nil
+        recognitionRequest?.endAudio()
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        if tapInstalled {
+            if audioEngine.isRunning {
+                audioEngine.stop()
+            }
+            audioEngine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        recognitionRequest = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     /// 收尾定格：取消任务、复位状态、释放麦克风（final 已到手或兜底超时）

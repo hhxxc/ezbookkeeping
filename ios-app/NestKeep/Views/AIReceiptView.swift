@@ -156,6 +156,12 @@ final class AIReceiptViewModel: ObservableObject {
                 nextIndex += 1
             }
             while let outcome = await group.next() {
+                // 页面已关闭：立刻掐掉在途请求和剩余排队（省上行、也让主队列尽快安静下来），
+                // 而不是放任它们继续上传再逐条丢弃结果
+                if isTearingDown {
+                    group.cancelAll()
+                    break
+                }
                 perImage[outcome.index] = outcome.items
                 failureMessages[outcome.index] = outcome.message
                 finished += 1
@@ -839,10 +845,17 @@ final class AIReceiptFlow: ObservableObject {
     @Published var showReceipt = false
     private(set) var images: [Data] = []
 
+    /// 每次重新发起都会换一代：在途的延迟回调（相册收起后进识别页、宿主被占用后的重试）
+    /// 必须仍是同一代才执行，否则「入口已重开/已关闭」时会在错误时机弹页或吃掉新一轮的图
+    private var generation = 0
+
     func start() {
+        generation &+= 1
+        let gen = generation
         images = []
         ReceiptPhotoPickerPresenter.present { [weak self] datas in
-            self?.handleFinished(datas)
+            guard let self, self.generation == gen else { return }
+            self.handleFinished(datas)
         }
     }
 
@@ -850,10 +863,12 @@ final class AIReceiptFlow: ObservableObject {
     /// 选到图则等收起动画结束后进识别页。
     func handleFinished(_ datas: [Data]) {
         guard !datas.isEmpty else { return }
+        let gen = generation
         images = datas
         // iOS 15：上一个 presentation 的收起动画没走完就弹下一个会静默失败，稍等再进识别页
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-            self?.showReceipt = true
+            guard let self, self.generation == gen else { return }
+            self.presentReceipt(generation: gen)
         }
     }
 
@@ -861,13 +876,29 @@ final class AIReceiptFlow: ObservableObject {
     /// 不弹相册、直接进 AIReceiptView 识别确认。
     func startWithImages(_ datas: [Data]) {
         guard !datas.isEmpty else { return }
+        generation &+= 1
         images = datas
-        showReceipt = true
+        presentReceipt(generation: generation)
     }
 
     /// 收起识别页（由页面内的关闭动作驱动，保证只走这一条路径）
     func finish() {
+        generation &+= 1
         showReceipt = false
+    }
+
+    /// 延迟呈现识别页：宿主可能正被别的 sheet 占着（回前台消费分享/截屏图时 App 处在任意状态），
+    /// 此时直接把 showReceipt 置 true 会被 iOS 15 静默吞掉——图已经 consume 掉了，等于白丢。
+    /// 这里等宿主空出来再弹，最多重试约 1.8s 后兜底强弹一次。
+    private func presentReceipt(generation gen: Int, retries: Int = 0) {
+        guard generation == gen, !showReceipt else { return }
+        if ReceiptPhotoPickerPresenter.canPresentNow() || retries >= 6 {
+            showReceipt = true
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.presentReceipt(generation: gen, retries: retries + 1)
+        }
     }
 
     /// iOS 15 兜底自愈：modal 转场被打断时，root 上可能残留一个 presentation——
@@ -887,6 +918,10 @@ final class AIReceiptFlow: ObservableObject {
               ghost.presentedViewController == nil,
               ghost.view.window == nil else { return }
         root.dismiss(animated: false)
+        #if DEBUG
+        // 只在 DEBUG 留痕：线上静默自愈，避免把诊断日志带进发布包
+        NSLog("[NestKeep] 已清理残留的 modal 转场层：%@", String(describing: type(of: ghost)))
+        #endif
     }
 }
 
@@ -962,6 +997,13 @@ enum ReceiptPhotoPickerPresenter {
             return
         }
         host.present(picker, animated: true)
+    }
+
+    /// 当前是否可以直接呈现一个新的 modal（顶层还没有别的 presentation）。
+    /// 给「延迟呈现」用：宿主被占着时直接置 binding 会被 iOS 15 静默吞掉。
+    static func canPresentNow() -> Bool {
+        guard let host = topViewController() else { return false }
+        return host.presentedViewController == nil && host.view.window != nil
     }
 
     /// 当前最上层 VC（含已 presented 的 sheet 宿主，识别页里「重新选择」就是从那里弹）

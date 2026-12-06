@@ -215,6 +215,12 @@ struct MainTabView: View {
             if phase == .active {
                 Task { await ServerSettings.shared.refreshIfNeeded() }
                 Task { await UpdateStore.shared.autoCheckIfNeeded() }
+                // iOS 15 兜底自愈：若上一次 modal 转场被打断（表现为整页点不动、只能杀 App），
+                // 用户切后台再回来时这里清一次残留的幽灵 presentation，界面自己就恢复了。
+                // 判定条件从严（无转场进行中/无嵌套/view 不在屏上），不会误关正常 sheet。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    AIReceiptFlow.healStuckPresentation()
+                }
                 // 分享扩展写完图后无法主动唤醒 App（iOS 限制），用户切回巢记时
                 // 在这里消费 App Group 里的待识别图片进识图页。
                 if ShareReceiptStore.hasPendingImages() {

@@ -13,6 +13,27 @@ final class AIVoiceViewModel: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
 
+    /// 页面正在关闭（用户点返回 / 解析成功转结果页）。
+    /// 置位后一切 @Published 回写与 onParsed 回调都丢弃：解析/转写任务在 sheet 收起后
+    /// 仍可能回到主队列，若继续刷新就会打断转场，或让结果页在用户已返回首页后凭空弹出。
+    private(set) var isTearingDown = false
+
+    /// 进入关闭流程：中止转写（释放麦克风）、停掉解析态刷新
+    func beginTeardown() {
+        guard !isTearingDown else { return }
+        isTearingDown = true
+        isParsing = false
+        error = nil
+        transcriber.abort()
+    }
+
+    /// 只置标志、不写 UI 状态（视图已开始收起时用）。
+    /// 采集资源仍要立刻释放（否则麦克风不进回收），但绝不碰 @Published
+    func markTeardown() {
+        isTearingDown = true
+        transcriber.releaseCapture()
+    }
+
     init() {
         // 嵌套 ObservableObject 不会自动驱动视图刷新：把 transcriber 的变更转发出去
         transcriber.objectWillChange
@@ -51,11 +72,15 @@ final class AIVoiceViewModel: ObservableObject {
 
     /// 提交解析（提交按钮触发）
     func parseIfNeeded() async {
-        guard hasText, !isParsing, !transcriber.isRecording, !transcriber.isFinalizing else { return }
+        guard !isTearingDown, hasText, !isParsing,
+              !transcriber.isRecording, !transcriber.isFinalizing else { return }
         isParsing = true
         error = nil
         do {
             let results = try await TransactionTextParser.parse(displayText)
+            // 解析途中点了返回：结果一律丢弃——否则 sheet 收起后 onParsed 还会把
+            // 结果页在首页之上凭空弹出来（用户已经放弃这次记账了）
+            guard !isTearingDown else { return }
             isParsing = false
             if results.isEmpty {
                 error = "没有从这句话里解析出交易信息，试试说清楚金额，例如「午餐花了32块」"
@@ -63,6 +88,7 @@ final class AIVoiceViewModel: ObservableObject {
             }
             onParsed?(results)
         } catch {
+            guard !isTearingDown else { return }
             isParsing = false
             if let urlError = error as? URLError, urlError.code == .timedOut {
                 self.error = "解析超时了（模型响应慢或网络不稳），点「解析成账单」重试一次"
@@ -83,17 +109,31 @@ final class AIVoiceFlow: ObservableObject {
     @Published var showResults = false
     private(set) var parsedResults: [ReceiptRecognizer.Recognized] = []
 
+    /// 每次重新发起都会换一代：延迟进结果页时必须仍是同一代，
+    /// 否则「语音页已关、用户又点了别的入口」时，结果页会在错误的时机凭空弹出来
+    private var generation = 0
+
     func start() {
+        generation &+= 1
         parsedResults = []
         showVoice = true
     }
 
+    /// 收起语音页（页面内关闭动作驱动，只走这一条路径）
+    func finishVoice() {
+        generation &+= 1
+        showVoice = false
+    }
+
     func handleParsed(_ results: [ReceiptRecognizer.Recognized]) {
+        guard !results.isEmpty else { return }
+        let gen = generation
         parsedResults = results
         showVoice = false
         // iOS 15：上一个 sheet 收起动画没走完就 present 下一个会静默失败，稍等再进
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
-            self?.showResults = true
+            guard let self, self.generation == gen else { return }
+            self.showResults = true
         }
     }
 
@@ -113,7 +153,8 @@ struct AIVoiceFlowModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: $flow.showVoice) {
-                AIVoiceView { results in flow.handleParsed(results) }
+                AIVoiceView(onParsed: { results in flow.handleParsed(results) },
+                            onClose: { flow.finishVoice() })
             }
             .sheet(isPresented: $flow.showResults, onDismiss: { onResultsDismiss?() }) {
                 // 与识图入口同一关闭路径：先停识别/落库刷新再收 sheet
@@ -126,8 +167,12 @@ struct AIVoiceFlowModifier: ViewModifier {
 struct AIVoiceView: View {
     /// 解析成功回调（非空 = 交给流程层）
     let onParsed: ([ReceiptRecognizer.Recognized]) -> Void
+    /// 宿主注入的关闭动作（与识图页同一套关闭时序）
+    var onClose: (() -> Void)? = nil
     @StateObject private var vm = AIVoiceViewModel()
     @Environment(\.dismiss) private var dismiss
+    /// 关闭防重入：连点返回会 dismiss 两次，iOS 15 上会把转场卡在中间
+    @State private var isClosing = false
     /// 键盘是否弹起（= 正在手改转写文字）：编辑时收起麦克风、把提交按钮提到键盘上方。
     /// 用键盘通知而不是 @FocusState：iOS 15 上 TextEditor 的 focused 绑定不可靠
     @State private var isKeyboardVisible = false
@@ -197,7 +242,7 @@ struct AIVoiceView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("返回") { dismiss() }
+                    Button("返回") { closePage() }
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -221,7 +266,31 @@ struct AIVoiceView: View {
             isKeyboardVisible = false
         }
         .onDisappear {
-            vm.transcriber.stop()
+            // 原实现在这里调 transcriber.stop()：它会置 isFinalizing 并起 2s 定时器，
+            // 等于在 sheet 收起转场中继续写状态——iOS 15 上会把转场卡住。
+            // 改为只置标志 + 释放麦克风，不上屏、不等 final。
+            vm.markTeardown()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                AIReceiptFlow.healStuckPresentation()
+            }
+        }
+    }
+
+    /// 关闭页面（返回按钮）。与识图页同一套时序：
+    /// 先中止转写与解析刷新 → 等一帧让界面静止 → 再收 sheet，避免转场被重绘打断。
+    private func closePage() {
+        guard !isClosing else { return }
+        isClosing = true
+        vm.beginTeardown()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            if let onClose {
+                onClose()
+            } else {
+                dismiss()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                AIReceiptFlow.healStuckPresentation()
+            }
         }
     }
 
