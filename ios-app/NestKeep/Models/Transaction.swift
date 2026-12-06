@@ -22,7 +22,7 @@ struct TransactionCategoryBrief: Codable, Hashable {
 }
 
 /// 单条交易（对应 Go TransactionInfoResponse）。金额 sourceAmount/destinationAmount 为 Int64 分，time 为 Unix 秒
-struct Transaction: Codable, Identifiable {
+struct Transaction: Codable, Identifiable, Sendable {
     let id: String
     let type: Int
     let categoryId: String?

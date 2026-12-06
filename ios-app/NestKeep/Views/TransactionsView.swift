@@ -319,6 +319,56 @@ final class TransactionsViewModel: ObservableObject {
         LocalLedgerStore.shared.saveOverview(income: income, expense: expense)
     }
 
+    /// 交易变更通知的「本地优先」处理：
+    /// 新增交易已由服务端确认并写入本机副本（`AIReceiptViewModel.addSelected`），
+    /// 这里立即重渲染当前月并乐观累加汇总，不必等 5 秒防抖 + 一轮整月拉取；
+    /// 随后照旧安排后台同步，用服务端数据覆盖（服务端为准）。
+    func handleTransactionsChanged(added: [Transaction]) {
+        if !added.isEmpty {
+            _ = hydrateFromLocal()
+            applyOptimisticOverview(additions: added)
+        }
+        scheduleAutoSync()
+    }
+
+    /// 汇总卡乐观累加：口径对齐 `fetchAmounts`——只统计 CNY（币种未知也计入），
+    /// 转账/余额调整不算收支。同时落盘概览快照，避免乐观值只活在内存里。
+    private func applyOptimisticOverview(additions: [Transaction]) {
+        guard !additions.isEmpty else { return }
+        var currencyById: [String: String] = [:]
+        for acc in flattenAccounts(visibleOnly: false) {
+            if let currency = acc.currency { currencyById[acc.id] = currency }
+        }
+        let rangeMap = buildRanges()
+        var income = periodIncome
+        var expense = periodExpense
+        for tx in additions {
+            guard tx.transactionType == .income || tx.transactionType == .expense else { continue }
+            let currency = tx.sourceAccountId.flatMap { currencyById[$0] }
+            guard currency == nil || currency == "CNY" else { continue }
+            for (period, range) in rangeMap
+            where tx.time >= Int64(range.start) && tx.time <= Int64(range.end) {
+                if tx.transactionType == .income {
+                    income[period, default: 0] += tx.sourceAmount
+                } else {
+                    expense[period, default: 0] += tx.sourceAmount
+                }
+            }
+        }
+        periodIncome = income
+        periodExpense = expense
+        monthIncomeCents = income[.thisMonth] ?? monthIncomeCents
+        monthExpenseCents = expense[.thisMonth] ?? monthExpenseCents
+
+        var rawIncome: [String: Int64] = [:]
+        var rawExpense: [String: Int64] = [:]
+        for p in OverviewPeriod.allCases {
+            rawIncome[p.rawValue] = income[p] ?? 0
+            rawExpense[p.rawValue] = expense[p] ?? 0
+        }
+        LocalLedgerStore.shared.saveOverview(income: rawIncome, expense: rawExpense)
+    }
+
     /// 5 秒防抖自动同步：记完一笔（或批量识图）后不立刻拉云端——
     /// 连续记账只发一次请求，落定后统一刷新「列表 + 汇总 + 账户余额」。
     /// 每次新变更都会重置计时（debounce）。
@@ -1275,10 +1325,12 @@ struct TransactionsView: View {
             // 切背景图后刷新汇总卡底图
             backgroundToken = UUID()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .transactionsChanged)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .transactionsChanged)) { note in
             // 任何入口落库/删除交易（加号、识图批量、语音、再记）：
-            // 不立刻全量拉云端（弱网下很卡），统一 5 秒防抖后同步一次
-            vm.scheduleAutoSync()
+            // 带新增交易时先按本机副本立即渲染（本地优先），再统一 5 秒防抖后同步一次；
+            // 不带数据（编辑/删除/dismiss 二次通知）则只安排同步，保持原行为
+            let added = note.userInfo?[Notification.Name.transactionsChangedAddedKey] as? [Transaction] ?? []
+            vm.handleTransactionsChanged(added: added)
         }
         // 回前台：本机副本先顶上；距上次同步超过 60 秒才补一次后台刷新
         .onChange(of: scenePhase) { phase in

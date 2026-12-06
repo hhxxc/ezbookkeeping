@@ -104,6 +104,34 @@ final class LocalLedgerStore {
         saveMonth(existing.filter { $0.id != id }, year: y, month: m)
     }
 
+    /// 合并刚创建成功的交易（AI 识图等批量落库后调用）：按交易日期并入对应月份，
+    /// 首页下一帧即可从本机副本渲染，不必等 5 秒防抖 + 整月网络拉取。
+    /// 随后后台同步会用服务端整月数据覆盖（以服务端为准）。
+    ///
+    /// 只合并进**已有缓存**的月份：没有缓存说明本机没有该月完整数据，
+    /// 不能拿单笔交易造出「残缺月份」，否则首页会误把局部当全部。
+    func insertTransactions(_ txs: [Transaction]) {
+        guard !txs.isEmpty else { return }
+        let cal = Calendar.current
+        var grouped: [String: (year: Int, month: Int, items: [Transaction])] = [:]
+        for tx in txs {
+            let comps = cal.dateComponents([.year, .month], from: tx.date)
+            guard let y = comps.year, let m = comps.month else { continue }
+            let k = Self.key(y, m)
+            var bucket = grouped[k] ?? (year: y, month: m, items: [])
+            bucket.items.append(tx)
+            grouped[k] = bucket
+        }
+        for bucket in grouped.values {
+            guard let existing = items(year: bucket.year, month: bucket.month) else { continue }
+            let newIds = Set(bucket.items.map(\.id))
+            var merged = existing.filter { !newIds.contains($0.id) }
+            merged.append(contentsOf: bucket.items)
+            merged.sort { $0.time > $1.time }
+            saveMonth(merged, year: bucket.year, month: bucket.month)
+        }
+    }
+
     // MARK: - 首页汇总快照
 
     func cachedOverview() -> (income: [String: Int64], expense: [String: Int64], savedAt: Date)? {

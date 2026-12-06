@@ -181,11 +181,13 @@ final class AIReceiptViewModel: ObservableObject {
     }
 
     /// 单条落库结果（结构体满足 Sendable，作 TaskGroup 子任务返回值；错误不跨 actor
-    /// 传递，只带成功标志 + 文案）
+    /// 传递，只带成功标志 + 文案）。`created` 是服务端返回的完整交易（含真实 id），
+    /// 用于本地优先渲染，不必等下一轮整月同步
     private struct AddOutcome: Sendable {
         let item: ReceiptRecognizer.Recognized
         let ok: Bool
         let message: String?
+        let created: Transaction?
     }
 
     /// 落库前在主 actor 预计算好的兜底字段（账户/分类依赖 accounts/categories，
@@ -225,13 +227,16 @@ final class AIReceiptViewModel: ObservableObject {
             clientSessionId: UUID().uuidString
         )
         do {
-            let _: EmptyResult = try await APIClient.shared.request(
+            // 后端 add.json 返回创建后的完整交易（含服务端 id），解码出来供本地优先渲染；
+            // 原来解 EmptyResult 白丢了这个对象，只能等 5 秒后的整月同步才能看到新记录
+            let created: Transaction = try await APIClient.shared.request(
                 "/api/v1/transactions/add.json", method: .POST, body: req
             )
-            return AddOutcome(item: item, ok: true, message: nil)
+            return AddOutcome(item: item, ok: true, message: nil, created: created)
         } catch {
             return AddOutcome(item: item, ok: false,
-                              message: (error as? APIError)?.errorDescription ?? error.localizedDescription)
+                              message: (error as? APIError)?.errorDescription ?? error.localizedDescription,
+                              created: nil)
         }
     }
 
@@ -263,6 +268,8 @@ final class AIReceiptViewModel: ObservableObject {
         var success = 0
         var failedItems: [ReceiptRecognizer.Recognized] = []
         var firstError: String?
+        /// 服务端已创建成功的交易（含真实 id），用于本地优先渲染
+        var createdItems: [Transaction] = []
 
         await withTaskGroup(of: AddOutcome.self) { group in
             for p in precomputed {
@@ -276,6 +283,7 @@ final class AIReceiptViewModel: ObservableObject {
             for await outcome in group {
                 if outcome.ok {
                     success += 1
+                    if let created = outcome.created { createdItems.append(created) }
                 } else {
                     failedItems.append(outcome.item)
                     if firstError == nil { firstError = outcome.message }
@@ -293,16 +301,26 @@ final class AIReceiptViewModel: ObservableObject {
             error = "已添加 \(success) 笔，\(failedItems.count) 笔保存失败：\(firstError ?? "")。可点结果右侧 ✎ 修正后保存"
         }
 
+        // 本地优先：把服务端已确认的新交易先并进本机副本，首页收到通知即可渲染，
+        // 不必等 5 秒防抖后的整月网络拉取（外网隧道往返还得好几秒）。
+        // 后台同步随后用服务端整月数据覆盖，最终以服务端为准。
+        var changedUserInfo: [AnyHashable: Any]?
+        if !createdItems.isEmpty {
+            LocalLedgerStore.shared.insertTransactions(createdItems)
+            changedUserInfo = [Notification.Name.transactionsChangedAddedKey: createdItems]
+        }
+
         // 落库成功：立即广播交易变更，让首页在 sheet 收起前就开始刷新。
         // 原链路只靠 dismiss 后的 onReceiptDismiss 发通知，有两个问题：
         // ① 数据要等 dismiss 动画完才加载，弱网下「回首页后数字迟迟不变」；
         // ② sheet onDismiss 偶发不触发 → 压根不刷新，只能手动下拉。
-        // 在这里（@MainActor，主线程）直接发通知覆盖所有入口（分享扩展/截屏/手动识图/语音），
-        // 数据提前开始加载，dismiss 回来即是新数据。dismiss 的二次通知会再多一次账单请求，
-        // 但 accounts/categories 走缓存、结果一致，低频操作下无害（load() 刻意不做防重入，
-        // 以免误挡搜索/切月）。
+        // 在这里（@MainActor，主线程）直接发通知覆盖所有入口（分享扩展/截屏/手动识图/语音）。
+        // userInfo 带上新增交易：首页先按本机副本立即渲染并乐观累加汇总，
+        // 再走 5 秒防抖后台同步（dismiss 的二次通知不带数据，只触发同步，不会重复累加）。
         if success > 0 {
-            NotificationCenter.default.post(name: .transactionsChanged, object: nil)
+            NotificationCenter.default.post(
+                name: .transactionsChanged, object: nil, userInfo: changedUserInfo
+            )
         }
 
         return success
@@ -797,6 +815,9 @@ struct AIReceiptFlowModifier: ViewModifier {
 extension Notification.Name {
     /// 交易有增删改（如加号长按入口的 AI 批量落库完成后），首页监听刷新
     static let transactionsChanged = Notification.Name("nestkeep.transactionsChanged")
+    /// `.transactionsChanged` 的 userInfo key：本次新增成功的交易列表。
+    /// 首页收到后先并进本机渲染（本地优先），再安排后台同步做权威覆盖。
+    static let transactionsChangedAddedKey = "nestkeep.transactionsChanged.added"
 }
 
 /// 相册多选（PHPicker，免相册权限）。识图专用：一次最多选 9 张，全部加载完回调。
