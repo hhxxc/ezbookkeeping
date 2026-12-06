@@ -9,14 +9,14 @@ enum TransactionType: Int, Codable, Hashable {
 }
 
 /// 交易内嵌的账号摘要（对应 Go AccountInfoResponse 的常用字段）
-struct TransactionAccountBrief: Codable, Hashable {
+struct TransactionAccountBrief: Codable, Hashable, Sendable {
     let id: String?
     let name: String?
     let currency: String?
 }
 
 /// 交易内嵌的分类摘要（对应 Go TransactionCategoryInfoResponse 的常用字段）
-struct TransactionCategoryBrief: Codable, Hashable {
+struct TransactionCategoryBrief: Codable, Hashable, Sendable {
     let id: String?
     let name: String?
 }

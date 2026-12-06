@@ -24,7 +24,7 @@ struct TransactionPage2: Codable {
 // MARK: - 写操作请求体
 
 /// 地理位置（对应 Go TransactionGeoLocationRequest）
-struct TransactionGeoLocation: Codable, Hashable {
+struct TransactionGeoLocation: Codable, Hashable, Sendable {
     let latitude: Double
     let longitude: Double
 }
