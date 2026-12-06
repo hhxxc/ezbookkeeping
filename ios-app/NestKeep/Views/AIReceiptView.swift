@@ -1364,11 +1364,13 @@ struct NoteEditSheet: View {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("保存") {
+                    // 注意用 Text.bold()：Button.bold() 是 iOS 16 才有的修饰符
+                    Button {
                         onSave(text)
                         dismiss()
+                    } label: {
+                        Text("保存").bold()
                     }
-                    .bold()
                 }
             }
         }
