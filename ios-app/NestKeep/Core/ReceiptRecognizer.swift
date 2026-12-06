@@ -25,7 +25,8 @@ enum ReceiptRecognizer {
         var sourceAmount: Int64?
         var destinationAmount: Int64?
         let tagIds: [String]?
-        let comment: String?
+        /// var 以支持确认页就地改备注（不必进 ✎ 完整编辑页重走一遍表单）
+        var comment: String?
 
         var transactionType: TransactionType { TransactionType(rawValue: type) ?? .expense }
 

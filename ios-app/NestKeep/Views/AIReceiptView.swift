@@ -391,6 +391,13 @@ final class AIReceiptViewModel: ObservableObject {
         }
     }
 
+    /// 就地修改某条识别结果的备注（清空后置 nil，落库时不带备注）
+    func setComment(_ text: String, for item: ReceiptRecognizer.Recognized) {
+        guard let index = results.firstIndex(where: { $0.id == item.id }) else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        results[index].comment = trimmed.isEmpty ? nil : trimmed
+    }
+
     func categoryName(_ id: String?) -> String {
         guard let id = id else { return "未识别" }
         for c in categories {
@@ -475,8 +482,10 @@ struct AIReceiptView: View {
     @State private var editing: ReceiptRecognizer.Recognized?
     /// 编辑页保存成功后要移除的结果项（onDismiss 时清除）
     @State private var editRemoveTarget: ReceiptRecognizer.Recognized?
-    /// 点金额 → 就地改金额（语音识别对长数字可能转写错的最后兜底）
-    @State private var amountEditing: AmountEditingTarget?
+    /// 行内就地修改（金额 / 备注共用一个 sheet 驱动）。
+    /// iOS 15 上同一视图挂多个 .sheet 只有最后一次注册的有效，分开关会静默失效，
+    /// 所以合并成一个 enum，按 target 分派。
+    @State private var inlineEdit: InlineEditTarget?
 
     var body: some View {
         NavigationView {
@@ -629,9 +638,16 @@ struct AIReceiptView: View {
                     }
                 )
             }
-            .sheet(item: $amountEditing) { target in
-                AmountEditSheet(initialCents: target.item.sourceAmount ?? 0) { cents in
-                    vm.setAmount(cents, for: target.item)
+            .sheet(item: $inlineEdit) { target in
+                switch target {
+                case .amount(let item):
+                    AmountEditSheet(initialCents: item.sourceAmount ?? 0) { cents in
+                        vm.setAmount(cents, for: item)
+                    }
+                case .note(let item):
+                    NoteEditSheet(initialText: item.comment ?? "") { text in
+                        vm.setComment(text, for: item)
+                    }
                 }
             }
             .task {
@@ -744,7 +760,7 @@ struct AIReceiptView: View {
                     Spacer()
                     // 金额可点击就地修改（语音转写把「六千六百零六」错转成「666￥0」这类场景的最后兜底）
                     Button {
-                        amountEditing = AmountEditingTarget(item: item)
+                        inlineEdit = .amount(item)
                     } label: {
                         HStack(spacing: 4) {
                             Text(AmountFormat.format(item.sourceAmount ?? 0))
@@ -754,6 +770,10 @@ struct AIReceiptView: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(Color(.tertiaryLabel))
                         }
+                        // 扩大命中区：钱数这一小块原来只按文字算，边角点了没反应
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 6)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -786,10 +806,21 @@ struct AIReceiptView: View {
                     .font(.footnote)
                     .foregroundColor(.secondary)
                 }
-                if let comment = item.comment, !comment.isEmpty {
-                    Label(comment, systemImage: "text.alignleft")
-                        .font(.footnote).foregroundColor(.secondary).lineLimit(2)
+                // 备注改成行内可点编辑：空时显示弱提示，点一下就能输，
+                // 不必为了写一句备注进 ✎ 完整编辑页再走一遍保存。
+                // 用高优先级手势而不是 Button：整行有「点行切换勾选」的父手势，
+                // 高优先级才能保证点备注只开编辑、不顺手把这条的勾选翻掉
+                HStack(spacing: 4) {
+                    Image(systemName: "text.alignleft")
+                        .font(.system(size: 11))
+                    Text(hasComment(item.comment) ? item.comment! : "添加备注")
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
+                .font(.footnote)
+                .foregroundColor(hasComment(item.comment) ? Color.secondary : Color(.tertiaryLabel))
+                .contentShape(Rectangle())
+                .highPriorityGesture(TapGesture().onEnded { inlineEdit = .note(item) })
             }
 
             // ✎ 进预填编辑页修正（保存成功后自动从结果列表移除）
@@ -809,6 +840,12 @@ struct AIReceiptView: View {
         .overlay(alignment: .top) {
             Rectangle().fill(Color.primary.opacity(0.05)).frame(height: 0.5)
         }
+    }
+
+    /// 备注是否有内容（识别服务可能返回空串而不是 nil）
+    private func hasComment(_ c: String?) -> Bool {
+        guard let c = c else { return false }
+        return !c.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func typeLabel(_ t: TransactionType) -> String {
@@ -1113,37 +1150,62 @@ extension ReceiptRecognizer.Recognized {
     }
 }
 
-/// 金额就地编辑的 sheet 目标（Identifiable 供 sheet(item:) 使用）
-struct AmountEditingTarget: Identifiable {
-    let id = UUID()
-    let item: ReceiptRecognizer.Recognized
+/// 行内就地修改的目标：金额 / 备注。共用一个 sheet，按 case 分派内容——
+/// iOS 15 上同一视图挂多个 .sheet 只有最后注册的生效，分开会导致其中一个静默失效。
+enum InlineEditTarget: Identifiable {
+    case amount(ReceiptRecognizer.Recognized)
+    case note(ReceiptRecognizer.Recognized)
+
+    var id: String {
+        switch self {
+        case .amount(let item): return "amount-\(item.id)"
+        case .note(let item): return "note-\(item.id)"
+        }
+    }
 }
 
-/// 金额修改弹层：数字键盘输入「元」，保存时转成 int64 分回写识别结果。
-/// 场景：系统语音识别对长数字可能转写错（如「六千六百零六」→「666￥0」），
+/// 金额就地修改：数字键盘输入「元」，保存时转 int64 分回写识别结果。
+/// 场景：语音识别对长数字可能转写错（如「六千六百零六」→「666￥0」），
 /// 确认页点金额直接改，不必整条删掉重说。
+///
+/// 这版修掉了原实现「怪」的两个根源：
+/// ① 原来 onAppear 就把原金额填进输入框，点进去直接打字变成在旧值后面追加
+///    （6606 → 66063），必须先手动删干净；现在输入框留空，原金额只作占位提示，
+///    留空保存 = 保持原值，永远不会误改；
+/// ② 原来不自动聚焦、键盘上也没有「完成」，只能伸出拇指去够导航栏；
+///    现在进页即聚焦，键盘工具栏带「完成」，边输边显示「将改为 ¥…」。
 struct AmountEditSheet: View {
     let initialCents: Int64
     let onSave: (Int64) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
+    @FocusState private var focused: Bool
 
     var body: some View {
         NavigationView {
-            VStack(spacing: 14) {
+            VStack(spacing: 16) {
                 Text("识别金额可能不准，请核对修改")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                     .padding(.top, 20)
 
-                TextField("0.00", text: $text)
+                TextField(Self.yuanString(initialCents), text: $text)
                     .keyboardType(.decimalPad)
                     .font(.system(size: 34, weight: .semibold, design: .rounded))
                     .multilineTextAlignment(.center)
-                    .textFieldStyle(.roundedBorder)
-                    .padding(.horizontal, 28)
+                    .focused($focused)
+                    // 输入即过滤：只留数字与一个小数点、小数最多两位。
+                    // 非法字符不落到 binding 上，确定按钮不会忽明忽暗
+                    .onChange(of: text) { newValue in
+                        let cleaned = Self.sanitize(newValue)
+                        if cleaned != newValue { text = cleaned }
+                    }
+                    .padding(.vertical, 14)
+                    .background(Color(.secondarySystemGroupedBackground))
+                    .cornerRadius(12)
+                    .padding(.horizontal, 24)
 
-                Text("单位：元，最多两位小数")
+                Text(hintText)
                     .font(.caption)
                     .foregroundColor(Color(.tertiaryLabel))
 
@@ -1153,27 +1215,48 @@ struct AmountEditSheet: View {
             .navigationTitle("修改金额")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { focused = false }
+                }
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("确定") {
-                        if let cents = parsedCents {
-                            onSave(cents)
-                            dismiss()
-                        }
+                        if let cents = parsedCents, cents > 0 { onSave(cents) }
+                        dismiss()
                     }
-                    .disabled(parsedCents == nil || (parsedCents ?? 0) <= 0)
+                    .disabled(!canConfirm)
                 }
             }
         }
         .navigationViewStyle(.stack)
-        .onAppear { text = Self.yuanString(initialCents) }
+        .onAppear {
+            // sheet 转场没结束就抢焦点会被系统忽略（iOS 15），稍等再聚焦
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { focused = true }
+        }
     }
 
-    /// 输入的「元」→ 分（四舍五入到 0 位小数）；解析失败返回 nil（确定按钮禁用）
+    /// 空输入直接确定 = 保持原值，允许；有输入则必须是有效正数
+    private var canConfirm: Bool {
+        if text.isEmpty { return true }
+        return (parsedCents ?? 0) > 0
+    }
+
+    private var hintText: String {
+        if text.isEmpty {
+            return "留空保存 = 保持原金额 \(AmountFormat.format(initialCents))"
+        }
+        if let cents = parsedCents, cents > 0 {
+            return "将改为 \(AmountFormat.format(cents))"
+        }
+        return "请输入大于 0 的金额，最多两位小数"
+    }
+
+    /// 输入的「元」→ 分（四舍五入到 0 位小数）；解析失败返回 nil
     private var parsedCents: Int64? {
-        let cleaned = text.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
+        let cleaned = text.trimmingCharacters(in: .whitespaces)
         guard !cleaned.isEmpty, let yuan = Decimal(string: cleaned) else { return nil }
         let handler = NSDecimalNumberHandler(roundingMode: .plain, scale: 0,
                                              raiseOnExactness: false, raiseOnOverflow: false,
@@ -1183,9 +1266,115 @@ struct AmountEditSheet: View {
             .int64Value
     }
 
+    /// 只保留数字和一个小数点，小数最多两位、整数最多 8 位（与后端上限一致）
+    private static func sanitize(_ input: String) -> String {
+        var out = ""
+        var dotUsed = false
+        var fractionDigits = 0
+        for ch in input {
+            if ch.isASCII && ch.isNumber {
+                if dotUsed {
+                    guard fractionDigits < 2 else { continue }
+                    fractionDigits += 1
+                } else {
+                    guard out.count < 8 else { continue }
+                }
+                out.append(ch)
+            } else if ch == "." || ch == "," {
+                guard !dotUsed else { continue }
+                if out.isEmpty { out = "0" }
+                dotUsed = true
+                out.append(".")
+            }
+        }
+        return out
+    }
+
     /// 分 → 去尾零的「元」字符串（660600→"6606"，660650→"6606.5"）
     private static func yuanString(_ cents: Int64) -> String {
         let yuan = NSDecimalNumber(value: cents).dividing(by: 100)
         return yuan.stringValue
+    }
+}
+
+/// 备注就地编辑：多行输入，保存后回写识别结果（清空则落库不带备注）。
+/// 原来备注只能进 ✎ 完整编辑页改，改一句备注要重走一遍表单；现在点备注直接改。
+struct NoteEditSheet: View {
+    let initialText: String
+    let onSave: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @FocusState private var focused: Bool
+    /// 备注上限：确认页一行显示，60 字足够，也免得落库被后端裁
+    private let limit = 60
+
+    init(initialText: String, onSave: @escaping (String) -> Void) {
+        self.initialText = initialText
+        self.onSave = onSave
+        _text = State(initialValue: initialText)
+    }
+
+    var body: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 10) {
+                ZStack(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text("例如：午餐、加油、房租…")
+                            .font(.system(size: 16))
+                            .foregroundColor(Color(.tertiaryLabel))
+                            .padding(.top, 10)
+                            .padding(.leading, 6)
+                    }
+                    TextEditor(text: $text)
+                        .font(.system(size: 16))
+                        .focused($focused)
+                        .onChange(of: text) { newValue in
+                            if newValue.count > limit { text = String(newValue.prefix(limit)) }
+                        }
+                }
+                .frame(minHeight: 150)
+                .padding(8)
+                .background(Color(.secondarySystemGroupedBackground))
+                .cornerRadius(12)
+
+                HStack {
+                    Text("\(text.count)/\(limit)")
+                        .font(.caption)
+                        .foregroundColor(Color(.tertiaryLabel))
+                    Spacer()
+                    if !text.isEmpty {
+                        Button("清空") { text = "" }
+                            .font(.footnote)
+                            .foregroundColor(Theme.brand)
+                    }
+                }
+
+                Spacer()
+            }
+            .padding(16)
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle("备注")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { focused = false }
+                }
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("保存") {
+                        onSave(text)
+                        dismiss()
+                    }
+                    .bold()
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { focused = true }
+        }
     }
 }

@@ -428,40 +428,52 @@ struct TransactionEditView: View {
         VStack(spacing: 0) {
             topBar
 
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 12) {
-                    // 转账：转出/转入账户卡
-                    if vm.type == .transfer {
-                        transferCard
+            // 备注行在滚动区最底部，系统键盘弹起时很容易被压住看不见；
+            // 聚焦后主动滚到视野中间（等键盘高度落定再滚，否则算错位置）
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 12) {
+                        // 转账：转出/转入账户卡
+                        if vm.type == .transfer {
+                            transferCard
+                        }
+                        // 余额调整：单账户卡
+                        if vm.type == .modifyBalance {
+                            adjustCard
+                        }
+                        // 分类图标网格
+                        if vm.needsCategory {
+                            categoryGrid
+                        }
+                        chipsRow
+                        if installmentAvailable && vm.installmentEnabled {
+                            installmentCard
+                        }
+                        noteRow.id("noteRow")
+                        if let error = vm.error {
+                            Text(error)
+                                .font(.footnote)
+                                .foregroundColor(Theme.expense)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else if let flash = flashText {
+                            Text(flash)
+                                .font(.footnote)
+                                .foregroundColor(Theme.income)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
-                    // 余额调整：单账户卡
-                    if vm.type == .modifyBalance {
-                        adjustCard
-                    }
-                    // 分类图标网格
-                    if vm.needsCategory {
-                        categoryGrid
-                    }
-                    chipsRow
-                    if installmentAvailable && vm.installmentEnabled {
-                        installmentCard
-                    }
-                    noteRow
-                    if let error = vm.error {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundColor(Theme.expense)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else if let flash = flashText {
-                        Text(flash)
-                            .font(.footnote)
-                            .foregroundColor(Theme.income)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 14)
+                }
+                .onChange(of: noteFieldFocused) { focused in
+                    guard focused else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("noteRow", anchor: .center)
+                        }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 14)
             }
 
             keypadHiddenByKeyboard
@@ -946,22 +958,43 @@ struct TransactionEditView: View {
 
     private var noteRow: some View {
         HStack(spacing: 10) {
-            TextField("点此输入备注...", text: $vm.comment)
+            Image(systemName: "text.alignleft")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(Color(.tertiaryLabel))
+
+            TextField("备注（可选）", text: $vm.comment)
                 .font(.system(size: 14))
                 .focused($noteFieldFocused)
+                .submitLabel(.done)
+                .onSubmit { noteFieldFocused = false }
+                .layoutPriority(1)
+
             Spacer(minLength: 8)
+
+            // 金额只由下方自绘键盘输入；备注键盘弹着时点金额，
+            // 立刻收掉系统键盘、滑回数字键盘。原来这里点了毫无反应，
+            // 用户只能再去点一次备注把键盘「骗」回去。
             Text(displayAmount)
                 .font(.system(size: 26, weight: .semibold))
                 .monospacedDigit()
                 .foregroundColor(amountColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
-                .animation(.easeOut(duration: 0.12), value: displayAmount)
+                // 高优先级手势：优先级高于整行的「点哪都聚焦备注」，
+                // 避免两个手势同时触发把刚收起的键盘又弹回来
+                .highPriorityGesture(TapGesture().onEnded {
+                    guard systemKeyboardShown else { return }
+                    noteFieldFocused = false
+                    installmentFieldFocused = false
+                })
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 14)
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        // 整行可点：点空白处/图标也能直接开始写备注（原来只有文字那一条细长区域有反应）
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onTapGesture { noteFieldFocused = true }
     }
 
     private var accountChipLabel: String {
