@@ -238,7 +238,7 @@ final class ScreenshotWatcher: NSObject, ObservableObject {
         }
     }
 
-    /// 压到长边 ≤1280px 再编码 JPEG q0.75（与 ReceiptPhotoPicker.compressedData 同口径）。
+    /// 压到长边 ≤1280px 再编码 JPEG q0.75（与 ReceiptPhotoPickerPresenter.compressedData 同口径）。
     private static func compressedData(_ image: UIImage) -> Data? {
         let pixelWidth = image.size.width * image.scale
         let pixelHeight = image.size.height * image.scale

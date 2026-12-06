@@ -423,7 +423,6 @@ struct AIReceiptView: View {
     var initialResults: [ReceiptRecognizer.Recognized] = []
     @StateObject private var vm = AIReceiptViewModel()
     @Environment(\.dismiss) private var dismiss
-    @State private var showPicker = false
     /// 点 ✎ → 打开预填的新增交易页修正
     @State private var editing: ReceiptRecognizer.Recognized?
     /// 编辑页保存成功后要移除的结果项（onDismiss 时清除）
@@ -451,7 +450,11 @@ struct AIReceiptView: View {
                     }
 
                     Button {
-                        showPicker = true
+                        // 相册由 UIKit 直连呈现（不走 SwiftUI sheet），取消不会留下残留层
+                        ReceiptPhotoPickerPresenter.present { datas in
+                            guard !datas.isEmpty else { return }
+                            Task { await vm.recognizeAll(datas) }
+                        }
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "photo.on.rectangle.angled")
@@ -559,15 +562,6 @@ struct AIReceiptView: View {
             }
             // iOS 15 系统导航栏安全区坑（详见项目记忆）：NavigationView 必须显式 .stack
             .navigationViewStyle(.stack)
-            .sheet(isPresented: $showPicker) {
-                // 关闭相册由 binding 驱动（ReceiptPhotoPicker 不自行 UIKit dismiss），
-                // 规避 iOS 15 上嵌套 sheet 被 UIKit dismiss 后父 sheet 的「返回」失效
-                ReceiptPhotoPicker { datas in
-                    showPicker = false
-                    guard !datas.isEmpty else { return }
-                    Task { await vm.recognizeAll(datas) }
-                }
-            }
             .sheet(item: $editing, onDismiss: {
                 // 编辑页保存成功（onSaved 回调里已记下目标）→ 从结果列表移除该条
                 if let target = editRemoveTarget {
@@ -761,25 +755,26 @@ struct AIReceiptView: View {
 
 /// AI 识图入口的「直连」流程状态：点入口**直接拉起相册**（不再先弹中间页），
 /// 选完图关掉相册后再进识别页。识别页关闭后回调给宿主刷新首页。
+/// 相册由 UIKit 直连呈现（不经 SwiftUI sheet），这里只管识别页的 sheet 状态。
 @MainActor
 final class AIReceiptFlow: ObservableObject {
-    @Published var showPicker = false
     @Published var showReceipt = false
     private(set) var images: [Data] = []
 
     func start() {
         images = []
-        showPicker = true
+        ReceiptPhotoPickerPresenter.present { [weak self] datas in
+            self?.handleFinished(datas)
+        }
     }
 
-    /// 相册结束（选完或取消）。取消时只关相册留在原页；选到图则关相册后进识别页。
+    /// 相册结束（选完或取消）。取消时相册已由 UIKit 自己关掉，这里什么都不用做；
+    /// 选到图则等收起动画结束后进识别页。
     func handleFinished(_ datas: [Data]) {
-        showPicker = false
         guard !datas.isEmpty else { return }
         images = datas
-        // iOS 15：上一个 sheet 的收起动画没走完就 present 下一个会静默失败，
-        // 稍等再进识别页
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+        // iOS 15：上一个 presentation 的收起动画没走完就弹下一个会静默失败，稍等再进识别页
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
             self?.showReceipt = true
         }
     }
@@ -789,13 +784,12 @@ final class AIReceiptFlow: ObservableObject {
     func startWithImages(_ datas: [Data]) {
         guard !datas.isEmpty else { return }
         images = datas
-        showPicker = false
         showReceipt = true
     }
 }
 
-/// 两个入口（首页 AI 卡片 / 加号长按菜单）共用的 sheet 组合：
-/// 第一层 = 相册，第二层 = 识别页
+/// 两个入口（首页 AI 卡片 / 加号长按菜单）共用的 sheet：
+/// 只有识别页这一层（相册由 UIKit present，不进 SwiftUI 状态机）
 struct AIReceiptFlowModifier: ViewModifier {
     @ObservedObject var flow: AIReceiptFlow
     /// 识别页关闭后的回调（首页刷新等）
@@ -803,9 +797,6 @@ struct AIReceiptFlowModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(isPresented: $flow.showPicker) {
-                ReceiptPhotoPicker { datas in flow.handleFinished(datas) }
-            }
             .sheet(isPresented: $flow.showReceipt, onDismiss: { onReceiptDismiss?() }) {
                 AIReceiptView(initialImages: flow.images)
             }
@@ -821,31 +812,68 @@ extension Notification.Name {
 }
 
 /// 相册多选（PHPicker，免相册权限）。识图专用：一次最多选 9 张，全部加载完回调。
-/// ⚠️ 本组件不自行 dismiss（哪怕点了取消）——统一走回调由调用方改 SwiftUI binding 关闭。
-/// iOS 15 上嵌套 sheet 场景里 UIKit 自己 `picker.dismiss` 会搞乱 presentation 状态，
-/// 导致父 sheet 之后 dismiss（返回）失灵。
-/// 回调参数为本次选中的图片（取消/未选时为空数组）。
-struct ReceiptPhotoPicker: UIViewControllerRepresentable {
-    var selectionLimit: Int = 9
-    /// 回调统一在主线程；取消时传 []
-    let onFinished: ([Data]) -> Void
+///
+/// ⚠️ 不走 SwiftUI `.sheet`，直接用 UIKit present/dismiss。原因：iOS 15 上 PHPicker 的
+/// 「取消」会自己 dismiss 掉 presentation，若同时再由 SwiftUI 的 sheet binding 关一次
+/// （双重 dismiss），presentation 状态机会卡在 dismissing —— 表现为回到原页面后
+/// 列表/卡片点不动（触摸被残留的过渡层吞掉，界面却看起来正常）。
+/// 这里由 UIKit 单一路径关闭，SwiftUI 侧不持有任何"相册是否打开"的状态。
+@MainActor
+enum ReceiptPhotoPickerPresenter {
+    /// 关联对象 key：PHPicker 的 delegate 是 weak，把 delegate 挂到 picker 上保活。
+    /// picker 关闭释放时一起释放，无需手工管理生命周期。
+    private static var associatedKey: UInt8 = 0
 
-    func makeCoordinator() -> Coordinator { Coordinator(onFinished: onFinished) }
-
-    func makeUIViewController(context: Context) -> PHPickerViewController {
+    static func present(selectionLimit: Int = 9, onFinished: @escaping ([Data]) -> Void) {
         var config = PHPickerConfiguration()
         config.filter = .images
         config.selectionLimit = selectionLimit
         let picker = PHPickerViewController(configuration: config)
-        picker.delegate = context.coordinator
-        return picker
+        let delegate = ReceiptPickerDelegate(onFinished: onFinished)
+        picker.delegate = delegate
+        objc_setAssociatedObject(picker, &associatedKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        presentWhenReady(picker, attempt: 0, onFailure: onFinished)
     }
 
-    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+    /// 等当前 presentation 结束再弹：confirmationDialog（长按加号菜单）收起动画期间、
+    /// 或识别页 sheet 还没完全就位时 present 都会静默失败。最多重试约 1.2s，
+    /// 彻底失败时回调空数组让流程收尾（下次点入口可重试）。
+    private static func presentWhenReady(_ picker: PHPickerViewController,
+                                         attempt: Int,
+                                         onFailure: @escaping ([Data]) -> Void) {
+        guard let host = topViewController() else {
+            onFailure([])
+            return
+        }
+        // 顶层还是 alert/actionSheet（confirmationDialog 就是它）、或还有未收起的 presentation、
+        // 或宿主还没挂到窗口上（sheet 转场中）：都不能 present，等它就位再来
+        if host is UIAlertController || host.presentedViewController != nil || host.view.window == nil {
+            guard attempt < 6 else {
+                onFailure([])
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                presentWhenReady(picker, attempt: attempt + 1, onFailure: onFailure)
+            }
+            return
+        }
+        host.present(picker, animated: true)
+    }
+
+    /// 当前最上层 VC（含已 presented 的 sheet 宿主，识别页里「重新选择」就是从那里弹）
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.first { $0.activationState == .foregroundActive }?.keyWindow
+            ?? scenes.flatMap { $0.windows }.first
+        guard let root = window?.rootViewController else { return nil }
+        var top = root
+        while let presented = top.presentedViewController { top = presented }
+        return top
+    }
 
     /// 压到长边 ≤1280px（像素）再编码 JPEG q0.75：识图模型对分辨率不敏感（小票文字
     /// 在 1280 长边下仍清晰可读），相比 1600/q0.8 体积约减半，弱网上行时间同步减半
-    private static func compressedData(_ image: UIImage) -> Data? {
+    fileprivate nonisolated static func compressedData(_ image: UIImage) -> Data? {
         // image.size 是点，先换算成像素（@3x 截图 390×844pt 实为 1170×2532px）
         let pixelWidth = image.size.width * image.scale
         let pixelHeight = image.size.height * image.scale
@@ -863,40 +891,47 @@ struct ReceiptPhotoPicker: UIViewControllerRepresentable {
         }
         return image.jpegData(compressionQuality: 0.75)
     }
+}
 
-    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let onFinished: ([Data]) -> Void
-        init(onFinished: @escaping ([Data]) -> Void) { self.onFinished = onFinished }
+/// PHPicker 回调：统一在 didFinishPicking 里关闭相册（取消/选完同一路径），
+/// 收集完图片在主线程回调。放在枚举外（不继承 @MainActor 隔离），与 PhotoPicker.Coordinator 同构。
+private final class ReceiptPickerDelegate: NSObject, PHPickerViewControllerDelegate {
+    private let onFinished: ([Data]) -> Void
 
-        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            // 注意：这里绝不调用 picker.dismiss，关闭交给调用方的 SwiftUI binding
-            let providers = results.map(\.itemProvider).filter { $0.canLoadObject(ofClass: UIImage.self) }
-            guard !providers.isEmpty else {
-                onFinished([])
-                return
-            }
+    init(onFinished: @escaping ([Data]) -> Void) {
+        self.onFinished = onFinished
+    }
 
-            // loadObject 回调在后台线程且并发到达：用锁保护的槽位数组按序收集
-            let lock = NSLock()
-            var slots = [Data?](repeating: nil, count: providers.count)
-            let group = DispatchGroup()
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        // 关闭只在这里做一次（取消/选完同一路径）：绝不再让 SwiftUI binding 关第二次
+        picker.dismiss(animated: true)
 
-            for (index, provider) in providers.enumerated() {
-                group.enter()
-                provider.loadObject(ofClass: UIImage.self) { object, _ in
-                    if let image = object as? UIImage {
-                        let data = ReceiptPhotoPicker.compressedData(image)
-                        lock.lock()
-                        slots[index] = data
-                        lock.unlock()
-                    }
-                    group.leave()
+        let providers = results.map(\.itemProvider).filter { $0.canLoadObject(ofClass: UIImage.self) }
+        guard !providers.isEmpty else {
+            onFinished([])
+            return
+        }
+
+        // loadObject 回调在后台线程且并发到达：用锁保护的槽位数组按序收集
+        let lock = NSLock()
+        var slots = [Data?](repeating: nil, count: providers.count)
+        let group = DispatchGroup()
+
+        for (index, provider) in providers.enumerated() {
+            group.enter()
+            provider.loadObject(ofClass: UIImage.self) { object, _ in
+                if let image = object as? UIImage {
+                    let data = ReceiptPhotoPickerPresenter.compressedData(image)
+                    lock.lock()
+                    slots[index] = data
+                    lock.unlock()
                 }
+                group.leave()
             }
+        }
 
-            group.notify(queue: .main) { [onFinished] in
-                onFinished(slots.compactMap { $0 })
-            }
+        group.notify(queue: .main) {
+            self.onFinished(slots.compactMap { $0 })
         }
     }
 }
