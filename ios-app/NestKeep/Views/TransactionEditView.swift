@@ -533,22 +533,7 @@ struct TransactionEditView: View {
             ) { vm.destinationAccountId = $0 }
         }
         .sheet(isPresented: $showDateSheet) {
-            NavigationView {
-                DatePicker("日期", selection: $vm.date)
-                    .datePickerStyle(.wheel)
-                    .labelsHidden()
-                    // 滚轮强制中文（年月/星期/上下午），不随系统语言变英文
-                    .environment(\.locale, Locale(identifier: "zh_CN"))
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 20)
-                    .navigationTitle("选择时间")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .navigationBarTrailing) {
-                            Button("完成") { showDateSheet = false }
-                        }
-                    }
-            }
+            TransactionDateSheet(date: $vm.date)
         }
         .sheet(isPresented: $showPictureSheet) {
             NavigationView {
@@ -1309,6 +1294,163 @@ private struct EditAccountPickerSheet: View {
             }
         }
     }
+}
+
+// MARK: - 日期时间选择
+
+/// 交易日期 / 时间选择弹层。
+/// 原来是一个五列合并滚轮（年月日 + 时分挤在一起），滑起来又长又容易滑错；
+/// 这里拆成「日期 / 时间」两段各自独立的滚轮，并在顶部给今天/昨天/前天快捷切换
+/// （保留已选时刻，补记几天前的账一键到位）。
+private struct TransactionDateSheet: View {
+    @Binding var date: Date
+    @Environment(\.dismiss) private var dismiss
+    /// 0 = 日期，1 = 时间（记账多数只改日期，默认停在日期段）
+    @State private var segment = 0
+    /// 草稿值：点「完成」才回写，取消不影响原值
+    @State private var working: Date
+
+    init(date: Binding<Date>) {
+        _date = date
+        _working = State(initialValue: date.wrappedValue)
+    }
+
+    /// 日期滚轮：只取年月日，时刻沿用已选值（避免选日期时把时间冲成 00:00）
+    private var datePart: Binding<Date> {
+        Binding(
+            get: { working },
+            set: { newValue in
+                let cal = Calendar.current
+                let d = cal.dateComponents([.year, .month, .day], from: newValue)
+                let t = cal.dateComponents([.hour, .minute], from: working)
+                working = cal.date(from: DateComponents(year: d.year, month: d.month, day: d.day,
+                                                        hour: t.hour, minute: t.minute, second: 0)) ?? newValue
+            }
+        )
+    }
+
+    /// 时间滚轮：只取时分，日期沿用已选值
+    private var timePart: Binding<Date> {
+        Binding(
+            get: { working },
+            set: { newValue in
+                let cal = Calendar.current
+                let t = cal.dateComponents([.hour, .minute], from: newValue)
+                let d = cal.dateComponents([.year, .month, .day], from: working)
+                working = cal.date(from: DateComponents(year: d.year, month: d.month, day: d.day,
+                                                        hour: t.hour, minute: t.minute, second: 0)) ?? newValue
+            }
+        )
+    }
+
+    private let quickDays: [(title: String, offset: Int)] = [("今天", 0), ("昨天", -1), ("前天", -2)]
+
+    /// 以今天为基准偏移若干天，时刻沿用当前草稿值
+    private func shiftedDay(_ days: Int) -> Date {
+        let cal = Calendar.current
+        let base = cal.date(byAdding: .day, value: days, to: Date()) ?? Date()
+        let t = cal.dateComponents([.hour, .minute], from: working)
+        return cal.date(bySettingHour: t.hour ?? 0, minute: t.minute ?? 0, second: 0, of: base) ?? base
+    }
+
+    private func quickChip(_ title: String, days: Int) -> some View {
+        let on = Calendar.current.isDate(working, inSameDayAs: shiftedDay(days))
+        return Button {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                working = shiftedDay(days)
+            }
+        } label: {
+            Text(title)
+                .font(.system(size: 13, weight: on ? .semibold : .regular))
+                .foregroundColor(on ? .white : HomePalette.ink)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(on ? Theme.brand : Color.primary.opacity(0.06)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                Text(Self.titleFormatter.string(from: working))
+                    .font(.system(size: 26, weight: .semibold, design: .rounded))
+                    .foregroundColor(HomePalette.ink)
+                    .padding(.top, 14)
+
+                HStack(spacing: 8) {
+                    ForEach(quickDays.indices, id: \.self) { i in
+                        quickChip(quickDays[i].title, days: quickDays[i].offset)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+
+                Picker("", selection: $segment) {
+                    Text("日期").tag(0)
+                    Text("时间").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+
+                Group {
+                    if segment == 0 {
+                        DatePicker("", selection: datePart, displayedComponents: .date)
+                            .datePickerStyle(.wheel)
+                            .labelsHidden()
+                            // 滚轮强制中文（年/月/日），不随系统语言变英文
+                            .environment(\.locale, Locale(identifier: "zh_CN"))
+                    } else {
+                        DatePicker("", selection: timePart, displayedComponents: .hourAndMinute)
+                            .datePickerStyle(.wheel)
+                            .labelsHidden()
+                            .environment(\.locale, Locale(identifier: "zh_CN"))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 216)
+                .padding(.top, 8)
+
+                Spacer(minLength: 0)
+
+                Button {
+                    date = working
+                    dismiss()
+                } label: {
+                    Text("完成")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Theme.aiGradient))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 20)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle("选择时间")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+        // iOS 15：sheet 内的 NavigationView 一律压成 stack，避免 iPad/横屏被拆成分栏
+        .navigationViewStyle(.stack)
+    }
+
+    /// 「12月7日 周一 16:45」——带星期，方便核对补记的是哪天
+    private static let titleFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEE HH:mm"
+        return f
+    }()
 }
 
 // MARK: - 地理位置（CoreLocation 获取）
