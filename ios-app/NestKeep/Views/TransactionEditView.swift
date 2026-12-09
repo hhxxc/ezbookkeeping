@@ -420,6 +420,8 @@ struct TransactionEditView: View {
     private var systemKeyboardShown: Bool { noteFieldFocused || installmentFieldFocused }
     /// 「再记」成功后的轻提示
     @State private var flashText: String?
+    /// 复制/编辑带入了原金额：下一次按数字键先清空再输入，避免 100.00 变成 100.005
+    @State private var amountReplaceNext = false
     /// 保存成功后的回调（识图页预填编辑场景：成功后从识别结果列表移除该条）
     var onSaved: (() -> Void)? = nil
 
@@ -460,6 +462,7 @@ struct TransactionEditView: View {
                             categoryGrid
                         }
                         chipsRow
+                        amountRow
                         if installmentAvailable && vm.installmentEnabled {
                             installmentCard
                         }
@@ -503,6 +506,8 @@ struct TransactionEditView: View {
             }
         }
         .task { await vm.load() }
+        // 复制/编辑会带入原金额，默认进入「按数字键即替换」状态；新增从 0 开始不需要
+        .onAppear { amountReplaceNext = mode != .add }
         .onChange(of: vm.didSave) { saved in
             if saved {
                 dismiss()
@@ -514,6 +519,7 @@ struct TransactionEditView: View {
         .onChange(of: transaction?.id ?? "") { _ in
             // sheet(item:) 换了交易（VM 复用）：按新交易重置并重载
             vm.retarget(transaction: transaction, mode: mode)
+            amountReplaceNext = mode != .add
             Task { await vm.load() }
         }
         .sheet(isPresented: $showAccountSheet) {
@@ -955,6 +961,67 @@ struct TransactionEditView: View {
         .buttonStyle(.plain)
     }
 
+    /// 金额编辑行：独立出来，不再藏在备注行右侧当只读文字。
+    /// 点整行 = 「按数字键重新输金额」；右侧 × 一键清空；复制/编辑带入金额时自动进替换态。
+    private var amountRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("金额")
+                    .font(.system(size: 13))
+                    .foregroundColor(.secondary)
+
+                Spacer(minLength: 0)
+
+                if !vm.amountText.isEmpty {
+                    Button {
+                        vm.amountText = ""
+                        amountReplaceNext = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundColor(Color(.tertiaryLabel))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text("¥")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(.secondary)
+
+                Text(displayAmount)
+                    .font(.system(size: 30, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundColor(amountColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(amountReplaceNext && !vm.amountText.isEmpty
+                                  ? Theme.brand.opacity(0.14) : Color.clear)
+                    )
+            }
+
+            if amountReplaceNext && !vm.amountText.isEmpty {
+                Text("按数字键直接替换金额；按 + − 可接着原金额运算")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onTapGesture {
+            // 备注系统键盘弹着时点金额，先收键盘再切回自绘数字键盘
+            noteFieldFocused = false
+            installmentFieldFocused = false
+            amountReplaceNext = true
+        }
+    }
+
     private var noteRow: some View {
         HStack(spacing: 10) {
             Image(systemName: "text.alignleft")
@@ -967,31 +1034,12 @@ struct TransactionEditView: View {
                 .submitLabel(.done)
                 .onSubmit { noteFieldFocused = false }
                 .layoutPriority(1)
-
-            Spacer(minLength: 8)
-
-            // 金额只由下方自绘键盘输入；备注键盘弹着时点金额，
-            // 立刻收掉系统键盘、滑回数字键盘。原来这里点了毫无反应，
-            // 用户只能再去点一次备注把键盘「骗」回去。
-            Text(displayAmount)
-                .font(.system(size: 26, weight: .semibold))
-                .monospacedDigit()
-                .foregroundColor(amountColor)
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                // 高优先级手势：优先级高于整行的「点哪都聚焦备注」，
-                // 避免两个手势同时触发把刚收起的键盘又弹回来
-                .highPriorityGesture(TapGesture().onEnded {
-                    guard systemKeyboardShown else { return }
-                    noteFieldFocused = false
-                    installmentFieldFocused = false
-                })
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 14)
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        // 整行可点：点空白处/图标也能直接开始写备注（原来只有文字那一条细长区域有反应）
+        // 整行可点：点空白处/图标也能直接开始写备注
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onTapGesture { noteFieldFocused = true }
     }
@@ -1090,6 +1138,7 @@ struct TransactionEditView: View {
                         guard !vm.amountText.isEmpty else { return }
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                         vm.amountText = ""
+                        amountReplaceNext = false
                     }
             )
         } else {
@@ -1128,14 +1177,27 @@ struct TransactionEditView: View {
         generator.impactOccurred()
         switch key {
         case .digit(let d):
+            // 复制/编辑带入的原金额，第一次按数字键先清掉（100.00 → 5，而不是 100.005）
+            if amountReplaceNext {
+                vm.amountText = ""
+                amountReplaceNext = false
+            }
             appendDigit(d)
         case .dot:
+            if amountReplaceNext {
+                vm.amountText = ""
+                amountReplaceNext = false
+            }
             appendDot()
         case .del:
+            amountReplaceNext = false
             if !vm.amountText.isEmpty { vm.amountText.removeLast() }
         case .op(let o):
+            // 运算符表示基于原金额继续算（100.00+5），不替换
+            amountReplaceNext = false
             appendOperator(o)
         case .again:
+            amountReplaceNext = false
             Task {
                 await vm.save(keepOpen: true)
                 if vm.error == nil {
