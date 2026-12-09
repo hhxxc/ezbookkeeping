@@ -1035,6 +1035,19 @@ struct TransactionEditView: View {
                 .onSubmit { noteFieldFocused = false }
                 .layoutPriority(1)
 
+            // 跟金额行对称：备注有内容时给一键清空
+            if !vm.comment.isEmpty {
+                Button {
+                    vm.comment = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundColor(Color(.tertiaryLabel))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空备注")
+            }
+
             // 明确的编辑入口：点一下直接聚焦备注、弹键盘（整行虽然也可点，
             // 但复制/编辑带入了备注时看起来像纯文字，给个看得见的按钮）
             Button {
@@ -1140,7 +1153,7 @@ struct TransactionEditView: View {
                 .foregroundColor(isSave ? .white : HomePalette.ink)
                 .opacity(disabled ? 0.5 : 1)
         }
-        // 按压态：轻微缩小 + 变暗（实时跟手），松手回弹——配合触感反馈提升丝滑感
+        // 按压态：轻微缩小 + 变暗（实时跟手），松手回弹
         .buttonStyle(EditKeyStyle(isPrimary: isSave))
         .disabled(disabled)
         // 退格键长按 0.4s 一键清空表达式（点击仍是删一位）；清空后松手触发的
@@ -1150,7 +1163,6 @@ struct TransactionEditView: View {
                 LongPressGesture(minimumDuration: 0.4)
                     .onEnded { _ in
                         guard !vm.amountText.isEmpty else { return }
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
                         vm.amountText = ""
                         amountReplaceNext = false
                     }
@@ -1179,16 +1191,19 @@ struct TransactionEditView: View {
         }
     }
 
-    /// 触感生成器缓存复用：每次新建实例首次触发有明显延迟（预热 + 实例化开销），
-    /// 复用 + prepare 是按键「跟手」的关键
+    /// 保存键触感生成器缓存复用：每次新建实例首次触发有明显延迟（预热 + 实例化开销），
+    /// 复用 + prepare 是一次到位的确认反馈的关键；金额输入键已不再使用
     private static let lightHaptic = UIImpactFeedbackGenerator(style: .light)
     private static let mediumHaptic = UIImpactFeedbackGenerator(style: .medium)
 
     private func tapKey(_ key: EditKey) {
-        // 按键触感：普通键轻反馈，保存键稍重
-        let generator = key == .save ? Self.mediumHaptic : Self.lightHaptic
-        generator.prepare()
-        generator.impactOccurred()
+        // 编辑金额时逐键震动很吵：数字/小数点/运算符/退格一律不触发触感，
+        // 只在保存类按键保留一次确认反馈
+        if key == .save || key == .again {
+            let generator = key == .save ? Self.mediumHaptic : Self.lightHaptic
+            generator.prepare()
+            generator.impactOccurred()
+        }
         switch key {
         case .digit(let d):
             // 复制/编辑带入的原金额，第一次按数字键先清掉（100.00 → 5，而不是 100.005）
