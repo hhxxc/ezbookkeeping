@@ -1034,6 +1034,20 @@ struct TransactionEditView: View {
                 .submitLabel(.done)
                 .onSubmit { noteFieldFocused = false }
                 .layoutPriority(1)
+
+            // 明确的编辑入口：点一下直接聚焦备注、弹键盘（整行虽然也可点，
+            // 但复制/编辑带入了备注时看起来像纯文字，给个看得见的按钮）
+            Button {
+                noteFieldFocused = true
+            } label: {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 15))
+                    .foregroundColor(Theme.brand)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Theme.brand.opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("编辑备注")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 14)
