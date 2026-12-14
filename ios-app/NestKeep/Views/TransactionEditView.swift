@@ -1025,18 +1025,6 @@ struct TransactionEditView: View {
 
                 Spacer(minLength: 0)
 
-                if !vm.amountText.isEmpty {
-                    Button {
-                        vm.amountText = ""
-                        amountReplaceNext = false
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 18))
-                            .foregroundColor(Color(.tertiaryLabel))
-                    }
-                    .buttonStyle(.plain)
-                }
-
                 Text("¥")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundColor(.secondary)
@@ -1054,6 +1042,24 @@ struct TransactionEditView: View {
                             .fill(amountReplaceNext && !vm.amountText.isEmpty
                                   ? Theme.brand.opacity(0.14) : Color.clear)
                     )
+
+                // 清空键固定占位在金额右侧（与备注行的清空键位置一致）：
+                // 空金额时只是透明隐藏，不摘掉视图——否则输入第一位数字时金额会整体跳动
+                Button {
+                    vm.amountText = ""
+                    amountReplaceNext = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundColor(Color(.tertiaryLabel))
+                        .frame(width: 34, height: 34)
+                        .opacity(vm.amountText.isEmpty ? 0 : 1)
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.amountText.isEmpty)
+                .accessibilityLabel("清空金额")
+                .accessibilityHidden(vm.amountText.isEmpty)
+                .animation(.easeInOut(duration: 0.15), value: vm.amountText.isEmpty)
             }
 
             if amountReplaceNext && !vm.amountText.isEmpty {
