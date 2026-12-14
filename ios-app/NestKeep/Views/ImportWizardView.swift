@@ -321,15 +321,15 @@ final class ImportWizardViewModel: ObservableObject {
 
     func accountBinding(_ name: String) -> Binding<String?> {
         Binding(
-            get: { accountMapping[name] },
-            set: { accountMapping[name] = $0 }
+            get: { self.accountMapping[name] },
+            set: { self.accountMapping[name] = $0 }
         )
     }
 
     func categoryBinding(_ key: String) -> Binding<String?> {
         Binding(
-            get: { categoryMapping[key] },
-            set: { categoryMapping[key] = $0 }
+            get: { self.categoryMapping[key] },
+            set: { self.categoryMapping[key] = $0 }
         )
     }
 
