@@ -321,9 +321,12 @@ final class TransactionEditViewModel: ObservableObject {
                     comment: comment,
                     geoLocation: geoLocation
                 )
-                let _: EmptyResult = try await APIClient.shared.request(
+                let updated: Transaction = try await APIClient.shared.request(
                     "/api/v1/transactions/modify.json", method: .POST, body: req
                 )
+                // modify.json 返回更新后的完整交易（含 id），并入本机副本按 id 去重替换，
+                // 列表下一帧即用新分类/新类型重渲染，不必等 5 秒防抖整月拉取
+                createdTransactions = [updated]
             } else {
                 // 新增 / 复制：走 add.json
                 let req = TransactionCreateRequest(
@@ -360,10 +363,19 @@ final class TransactionEditViewModel: ObservableObject {
             }
             // 广播变更：首页/账单列表等监听者自动刷新（中央加号新增的 sheet 没有
             // onDismiss 钩子，靠这里才能让背后页面及时更新；「再记」keepOpen 同样依赖）。
-            // 带 userInfo 时接收方会立即渲染新增交易，不带（编辑/删除）则只安排后台同步
-            let userInfo: [AnyHashable: Any]? = createdTransactions.isEmpty
-                ? nil
-                : [Notification.Name.transactionsChangedAddedKey: createdTransactions]
+            // 带 userInfo 时接收方会立即渲染新增/替换交易，不带（删除）则只安排后台同步。
+            // 编辑场景额外带 edited 标记：接收方只重渲染列表、不做汇总乐观累加（避免改类型翻倍）。
+            let userInfo: [AnyHashable: Any]?
+            if createdTransactions.isEmpty {
+                userInfo = nil
+            } else if mode == .edit {
+                userInfo = [
+                    Notification.Name.transactionsChangedAddedKey: createdTransactions,
+                    Notification.Name.transactionsChangedEditedKey: true
+                ]
+            } else {
+                userInfo = [Notification.Name.transactionsChangedAddedKey: createdTransactions]
+            }
             NotificationCenter.default.post(name: .transactionsChanged, object: nil, userInfo: userInfo)
             if keepOpen {
                 resetForNextEntry()

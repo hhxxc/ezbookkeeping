@@ -985,6 +985,9 @@ extension Notification.Name {
     /// `.transactionsChanged` 的 userInfo key：本次新增成功的交易列表。
     /// 首页收到后先并进本机渲染（本地优先），再安排后台同步做权威覆盖。
     static let transactionsChangedAddedKey = "nestkeep.transactionsChanged.added"
+    /// `.transactionsChanged` 的 userInfo key：本次为「编辑已有交易」（替换而非新增）。
+    /// 首页收到后重渲染列表即可，不做汇总乐观累加（否则改类型/金额会重复计入）。
+    static let transactionsChangedEditedKey = "nestkeep.transactionsChanged.edited"
 }
 
 /// 相册多选（PHPicker，免相册权限）。识图专用：一次最多选 9 张，全部加载完回调。

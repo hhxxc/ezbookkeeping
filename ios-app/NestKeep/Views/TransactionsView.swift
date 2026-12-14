@@ -323,13 +323,20 @@ final class TransactionsViewModel: ObservableObject {
     /// 新增交易已由服务端确认并写入本机副本（`AIReceiptViewModel.addSelected`），
     /// 这里立即重渲染当前月并乐观累加汇总，不必等 5 秒防抖 + 一轮整月拉取；
     /// 随后照旧安排后台同步，用服务端数据覆盖（服务端为准）。
-    func handleTransactionsChanged(added: [Transaction]) {
+    /// 交易变更通知的「本地优先」处理：
+    /// 新增交易已由服务端确认并写入本机副本（`AIReceiptViewModel.addSelected`），
+    /// 这里立即重渲染当前月并乐观累加汇总，不必等 5 秒防抖 + 一轮整月拉取；
+    /// 编辑（isEdit=true）只重渲染列表、不做汇总乐观累加（改类型/金额会重复计入），
+    /// 随后照旧安排后台同步，用服务端数据覆盖（服务端为准）。
+    func handleTransactionsChanged(added: [Transaction], isEdit: Bool = false) {
         if !added.isEmpty {
             // 仅当当前月已有本机副本时才走本地重渲染：hydrateFromLocal 在没有副本时
             // 会清空列表（切月语义），用在通知路径上会把刚拉好的列表误清成空页
             if LocalLedgerStore.shared.items(year: year, month: month) != nil {
                 _ = hydrateFromLocal()
-                applyOptimisticOverview(additions: added)
+                if !isEdit {
+                    applyOptimisticOverview(additions: added)
+                }
             }
         }
         scheduleAutoSync()
@@ -1337,9 +1344,10 @@ struct TransactionsView: View {
         .onReceive(NotificationCenter.default.publisher(for: .transactionsChanged)) { note in
             // 任何入口落库/删除交易（加号、识图批量、语音、再记）：
             // 带新增交易时先按本机副本立即渲染（本地优先），再统一 5 秒防抖后同步一次；
-            // 不带数据（编辑/删除/dismiss 二次通知）则只安排同步，保持原行为
+            // 编辑（edited 标记）只重渲染列表不做汇总乐观累加；不带数据（删除）则只安排同步
             let added = note.userInfo?[Notification.Name.transactionsChangedAddedKey] as? [Transaction] ?? []
-            vm.handleTransactionsChanged(added: added)
+            let isEdit = (note.userInfo?[Notification.Name.transactionsChangedEditedKey] as? Bool) ?? false
+            vm.handleTransactionsChanged(added: added, isEdit: isEdit)
         }
         // 回前台：本机副本先顶上；距上次同步超过 60 秒才补一次后台刷新
         .onChange(of: scenePhase) { phase in
