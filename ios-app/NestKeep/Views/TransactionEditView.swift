@@ -42,6 +42,11 @@ final class TransactionEditViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var error: String?
     @Published var didSave = false
+    /// 保存前置校验失败计数（每次 +1）。视图据此触发一次错误触感；
+    /// 用计数而非布尔值，保证连续点「保存」时每次都能重复触发
+    @Published var validationFailureCount = 0
+    /// 其中金额校验失败的次数（视图据此让金额卡抖动）
+    @Published var amountValidationFailureCount = 0
 
     // 标签 / 图片
     @Published var tags: [TransactionTag] = []
@@ -189,18 +194,23 @@ final class TransactionEditViewModel: ObservableObject {
         // 金额支持简单表达式（如 12+34.5-3），顺序求值（记账计算器口径）
         guard let amount = Self.evaluateExpression(amountText.trimmingCharacters(in: .whitespaces)), amount > 0 else {
             error = "请输入有效金额"
+            validationFailureCount += 1
+            amountValidationFailureCount += 1
             return
         }
         guard !sourceAccountId.isEmpty else {
             error = "请选择账户"
+            validationFailureCount += 1
             return
         }
         if type == .transfer && destinationAccountId.isEmpty {
             error = "请选择目标账户"
+            validationFailureCount += 1
             return
         }
         if needsCategory && categoryId.isEmpty {
             error = "请选择分类"
+            validationFailureCount += 1
             return
         }
         // 分期保存的前置校验（金额为全部期次总额）
@@ -209,10 +219,12 @@ final class TransactionEditViewModel: ObservableObject {
         if isInstallmentSave {
             if trimmedInstallmentName.isEmpty {
                 error = "请填写分期名称"
+                validationFailureCount += 1
                 return
             }
             if installmentPeriods < 2 {
                 error = "分期至少 2 期"
+                validationFailureCount += 1
                 return
             }
         }
@@ -221,6 +233,8 @@ final class TransactionEditViewModel: ObservableObject {
         // 服务端上限：sourceAmount 必须小于 9999999999 分，超限时本地直接提示，避免等服务端报英文错误
         if cents >= 9_999_999_999 {
             error = "金额超出上限（单笔不能超过 99,999,999.98）"
+            validationFailureCount += 1
+            amountValidationFailureCount += 1
             return
         }
         let utcOffset = (TimeZone(identifier: timeZoneIdentifier) ?? .current).secondsFromGMT(for: date) / 60
@@ -395,6 +409,17 @@ private struct EditKeyStyle: ButtonStyle {
     }
 }
 
+/// 水平抖动动效：金额校验失败时提醒。animatableData 每走 1 个单位 = 左右 3 个来回，
+/// 停在整数时位移为 0（不改变静止时的位置）
+private struct ShakeEffect: GeometryEffect {
+    var animatableData: CGFloat
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let translation = 8 * sin(animatableData * .pi * 6)
+        return ProjectionTransform(CGAffineTransform(translationX: translation, y: 0))
+    }
+}
+
 /// 记账页（计算器风格）：
 /// 顶栏 关闭 · 类型切换 · 更多 → 分类图标网格 → 快捷条（账户/日期/图片）→ 备注+金额 → 自绘数字键盘。
 /// 金额支持 12+34.5-3 形式的顺序表达式；「再记」保存后不关页继续记下一笔。
@@ -426,6 +451,8 @@ struct TransactionEditView: View {
     @State private var showNoteSheet = false
     /// 点「清空备注」的瞬间屏蔽整行点击，避免同一次触摸又把备注面板弹出来
     @State private var suppressNoteSheetTap = false
+    /// 金额卡抖动计数（金额校验失败时 +1）
+    @State private var amountShakeCount: CGFloat = 0
     /// 保存成功后的回调（识图页预填编辑场景：成功后从识别结果列表移除该条）
     var onSaved: (() -> Void)? = nil
 
@@ -513,6 +540,14 @@ struct TransactionEditView: View {
             vm.retarget(transaction: transaction, mode: mode)
             amountReplaceNext = mode != .add
             Task { await vm.load() }
+        }
+        // 校验失败反馈：一次错误触感；金额类失败再让金额卡抖一下（原来只有一行红字，容易漏看）
+        .onChange(of: vm.validationFailureCount) { _ in
+            Self.errorHaptic.prepare()
+            Self.errorHaptic.notificationOccurred(.error)
+        }
+        .onChange(of: vm.amountValidationFailureCount) { _ in
+            withAnimation(.easeInOut(duration: 0.4)) { amountShakeCount += 1 }
         }
         .sheet(isPresented: $showAccountSheet) {
             EditAccountPickerSheet(
@@ -1026,6 +1061,7 @@ struct TransactionEditView: View {
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .modifier(ShakeEffect(animatableData: amountShakeCount))
         .animation(.easeInOut(duration: 0.15), value: expressionTape)
         .onTapGesture {
             // 分期名称键盘弹着时点金额，先收键盘再切回自绘数字键盘
@@ -1229,6 +1265,8 @@ struct TransactionEditView: View {
     /// 复用 + prepare 是一次到位的确认反馈的关键；金额输入键已不再使用
     private static let lightHaptic = UIImpactFeedbackGenerator(style: .light)
     private static let mediumHaptic = UIImpactFeedbackGenerator(style: .medium)
+    /// 校验失败时的一次错误触感（只在保存前置校验不通过时触发，与逐键输入无关）
+    private static let errorHaptic = UINotificationFeedbackGenerator()
 
     private func tapKey(_ key: EditKey) {
         // 编辑金额时逐键震动很吵：数字/小数点/运算符/退格一律不触发触感，
