@@ -572,71 +572,10 @@ struct TransactionEditView: View {
             TransactionNoteSheet(comment: $vm.comment)
         }
         .sheet(isPresented: $showPictureSheet) {
-            NavigationView {
-                Form {
-                    Section(header: Text("图片（保存时随交易上传）")) {
-                        PicturePickerSection(vm: vm)
-                    }
-                }
-                .navigationTitle("图片")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("完成") { showPictureSheet = false }
-                    }
-                }
-            }
+            TransactionPictureSheet(vm: vm)
         }
         .sheet(isPresented: $showMoreSheet) {
-            NavigationView {
-                Form {
-                    Section(header: Text("时区")) {
-                        Picker("时区", selection: $vm.timeZoneIdentifier) {
-                            ForEach(Self.commonTimeZones, id: \.self) { tz in
-                                Text(Self.timeZoneDisplay(tz)).tag(tz)
-                            }
-                        }
-                    }
-                    Section(header: Text("地理位置")) {
-                        GeoLocationRow(geoLocation: $vm.geoLocation)
-                    }
-                    if !vm.tags.isEmpty {
-                        Section(header: Text("标签")) {
-                            TagSelector(tags: vm.tags, groups: vm.tagGroups, selected: $vm.selectedTagIds)
-                        }
-                    }
-                    Section(header: Text("交易类型")) {
-                        Button {
-                            vm.type = vm.type == .modifyBalance ? .expense : .modifyBalance
-                            showMoreSheet = false
-                        } label: {
-                            HStack {
-                                Text("余额调整")
-                                    .foregroundColor(.primary)
-                                Spacer()
-                                if vm.type == .modifyBalance {
-                                    Text("已开启")
-                                        .font(.subheadline)
-                                        .foregroundColor(.secondary)
-                                    Image(systemName: "checkmark")
-                                        .foregroundColor(Theme.brand)
-                                } else {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(Color(.tertiaryLabel))
-                                }
-                            }
-                        }
-                    }
-                }
-                .navigationTitle("更多")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("完成") { showMoreSheet = false }
-                    }
-                }
-            }
+            TransactionMoreSheet(vm: vm)
         }
     }
 
@@ -1412,34 +1351,6 @@ struct TransactionEditView: View {
         f.dateFormat = "HH:mm"
         return f
     }()
-
-    /// 常用时区列表（东八区排最前，其余按 offset 升序）
-    private static let commonTimeZones: [String] = {
-        var ids = TimeZone.knownTimeZoneIdentifiers.sorted {
-            let a = TimeZone(identifier: $0)?.secondsFromGMT() ?? 0
-            let b = TimeZone(identifier: $1)?.secondsFromGMT() ?? 0
-            return a < b
-        }
-        // 把「上海」提到最前（国内用户默认）
-        let asiaShanghai = "Asia/Shanghai"
-        if let idx = ids.firstIndex(of: asiaShanghai) {
-            ids.remove(at: idx)
-            ids.insert(asiaShanghai, at: 0)
-        }
-        return ids
-    }()
-
-    /// 时区显示名（中文名 + UTC 偏移）
-    private static func timeZoneDisplay(_ id: String) -> String {
-        guard let tz = TimeZone(identifier: id) else { return id }
-        let offset = tz.secondsFromGMT() / 60
-        let sign = offset >= 0 ? "+" : ""
-        let hours = offset / 60
-        let mins = abs(offset) % 60
-        let offsetStr = mins == 0 ? "\(sign)\(hours)" : "\(sign)\(hours):\(String(format: "%02d", mins))"
-        let name = tz.localizedName(for: .standard, locale: Locale(identifier: "zh_CN")) ?? id
-        return "\(name) (UTC\(offsetStr))"
-    }
 }
 
 /// 账户选择弹层（单选，点选即回填并关闭）
@@ -1483,6 +1394,251 @@ private struct EditAccountPickerSheet: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - 卡片风弹层（图片 / 更多）
+
+/// 卡片风弹层的分区：小标题 + 14pt 圆角卡片（与记账页主体卡片同一套视觉）
+private struct SheetCard<Content: View>: View {
+    let title: String
+    private let content: Content
+
+    init(title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 13))
+                .foregroundColor(.secondary)
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(Color(.secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+}
+
+/// 弹层底部主按钮（渐变主色，与日期弹层一致）
+private struct CardSheetPrimaryButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Theme.aiGradient)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 弹层卡片内的「标题 + 当前值 + 箭头/对勾」行
+private struct SheetCardRow: View {
+    let title: String
+    var value: String? = nil
+    var isActive: Bool = false
+    var showChevron: Bool = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 14))
+                .foregroundColor(HomePalette.ink)
+            Spacer()
+            if let value = value {
+                Text(value)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(HomePalette.ink)
+                    .lineLimit(1)
+            }
+            if isActive {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Theme.brand)
+            } else if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(Color(.tertiaryLabel))
+            }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// 图片弹层：已上传缩略图 + 添加按钮，卡片风
+private struct TransactionPictureSheet: View {
+    @ObservedObject var vm: TransactionEditViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        SheetCard(title: vm.pictures.isEmpty ? "图片" : "已添加 \(vm.pictures.count) 张") {
+                            PicturePickerSection(vm: vm)
+                        }
+                        Text("图片在保存时随交易一并上传")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(16)
+                }
+                CardSheetPrimaryButton(title: "完成") { dismiss() }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 12)
+                    .padding(.bottom, 20)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle("图片")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+        // iOS 15：sheet 内 NavigationView 压成 stack
+        .navigationViewStyle(.stack)
+    }
+}
+
+/// 「更多」弹层：时区 / 地理位置 / 标签 / 交易类型，卡片风
+private struct TransactionMoreSheet: View {
+    @ObservedObject var vm: TransactionEditViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        SheetCard(title: "时区") {
+                            NavigationLink {
+                                TimeZonePickerList(selection: $vm.timeZoneIdentifier)
+                            } label: {
+                                SheetCardRow(
+                                    title: "当前时区",
+                                    value: TimeZonePickerList.displayName(vm.timeZoneIdentifier),
+                                    showChevron: true
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        SheetCard(title: "地理位置") {
+                            GeoLocationRow(geoLocation: $vm.geoLocation)
+                        }
+
+                        if !vm.tags.isEmpty {
+                            SheetCard(title: "标签") {
+                                TagSelector(tags: vm.tags, groups: vm.tagGroups, selected: $vm.selectedTagIds)
+                            }
+                        }
+
+                        SheetCard(title: "交易类型") {
+                            Button {
+                                vm.type = vm.type == .modifyBalance ? .expense : .modifyBalance
+                                dismiss()
+                            } label: {
+                                SheetCardRow(
+                                    title: vm.type == .modifyBalance ? "余额调整（已开启）" : "余额调整",
+                                    isActive: vm.type == .modifyBalance
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(16)
+                }
+                CardSheetPrimaryButton(title: "完成") { dismiss() }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 12)
+                    .padding(.bottom, 20)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle("更多")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+        // iOS 15：sheet 内 NavigationView 压成 stack
+        .navigationViewStyle(.stack)
+    }
+}
+
+/// 时区选择列表（东八区排最前，其余按 offset 升序；点选即回写）
+private struct TimeZonePickerList: View {
+    @Binding var selection: String
+    @Environment(\.dismiss) private var dismiss
+
+    private static let all: [String] = {
+        var ids = TimeZone.knownTimeZoneIdentifiers.sorted {
+            let a = TimeZone(identifier: $0)?.secondsFromGMT() ?? 0
+            let b = TimeZone(identifier: $1)?.secondsFromGMT() ?? 0
+            return a < b
+        }
+        // 把「上海」提到最前（国内用户默认）
+        let asiaShanghai = "Asia/Shanghai"
+        if let idx = ids.firstIndex(of: asiaShanghai) {
+            ids.remove(at: idx)
+            ids.insert(asiaShanghai, at: 0)
+        }
+        return ids
+    }()
+
+    /// 时区显示名（中文名 + UTC 偏移）
+    static func displayName(_ id: String) -> String {
+        guard let tz = TimeZone(identifier: id) else { return id }
+        let offset = tz.secondsFromGMT() / 60
+        let sign = offset >= 0 ? "+" : ""
+        let hours = offset / 60
+        let mins = abs(offset) % 60
+        let offsetStr = mins == 0 ? "\(sign)\(hours)" : "\(sign)\(hours):\(String(format: "%02d", mins))"
+        let name = tz.localizedName(for: .standard, locale: Locale(identifier: "zh_CN")) ?? id
+        return "\(name) (UTC\(offsetStr))"
+    }
+
+    var body: some View {
+        List {
+            ForEach(Self.all, id: \.self) { tz in
+                Button {
+                    selection = tz
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(Self.displayName(tz))
+                            .foregroundColor(.primary)
+                        Spacer()
+                        if tz == selection {
+                            Image(systemName: "checkmark")
+                                .foregroundColor(Theme.brand)
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("时区")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1737,10 +1893,10 @@ struct GeoLocationRow: View {
                     .foregroundColor(.secondary)
                     .monospacedDigit()
             } else if let error = error {
-                Text(error).font(.footnote).foregroundColor(.red)
+                Text(error).font(.footnote).foregroundColor(Theme.expense)
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button {
                     requestLocation()
                 } label: {
@@ -1752,16 +1908,28 @@ struct GeoLocationRow: View {
                         }
                         Text(isLocating ? "定位中…" : "获取当前位置")
                     }
-                    .font(.subheadline)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(Theme.brand)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Capsule().fill(Theme.brand.opacity(0.12)))
+                    .opacity(isLocating ? 0.6 : 1)
                 }
+                .buttonStyle(.plain)
                 .disabled(isLocating)
 
                 if geoLocation != nil {
                     Button {
                         geoLocation = nil
                     } label: {
-                        Text("清除").font(.subheadline).foregroundColor(Theme.expense)
+                        Text("清除")
+                            .font(.system(size: 14))
+                            .foregroundColor(Theme.expense)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(Capsule().fill(Theme.expense.opacity(0.12)))
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -1951,8 +2119,14 @@ struct PicturePickerSection: View {
                     }
                     Text(vm.isUploadingPicture ? "上传中…" : "添加图片")
                 }
-                .font(.subheadline)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundColor(Theme.brand)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Capsule().fill(Theme.brand.opacity(0.12)))
+                .opacity(vm.isUploadingPicture ? 0.6 : 1)
             }
+            .buttonStyle(.plain)
             .disabled(vm.isUploadingPicture)
         }
         .sheet(isPresented: $showPicker) {
