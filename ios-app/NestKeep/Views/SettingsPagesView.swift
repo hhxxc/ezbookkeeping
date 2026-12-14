@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import UserNotifications
 
 // MARK: - 页面设置（对齐 Web `settings/PageSettingsPage.vue`）
 /// 覆盖首页/账单列表/编辑页各自的行为开关，写入云同步设置。
@@ -552,5 +553,153 @@ struct BrowserCacheSettingsView: View {
 
     private static func directorySize(_ cache: URLCache) -> Int64 {
         Int64(cache.currentDiskUsage)
+    }
+}
+
+// MARK: - 记账提醒（本地通知，纯设备端）
+
+/// 每日记账提醒。开关和时间存 UserDefaults；生效靠注册一条每日循环的本地通知。
+/// 不依赖后端，也不需要推送证书（TrollStore 自签发版同样可用）。
+@MainActor
+final class ReminderManager: ObservableObject {
+    static let shared = ReminderManager()
+
+    private static let enabledKey = "nestkeep.reminder.enabled"
+    private static let minutesKey = "nestkeep.reminder.minutesOfDay"
+    private static let notificationId = "nestkeep.reminder.daily"
+
+    @Published var enabled: Bool {
+        didSet { UserDefaults.standard.set(enabled, forKey: Self.enabledKey) }
+    }
+    /// 距当天 0 点的分钟数（21:30 = 1290）
+    @Published var minutesOfDay: Int {
+        didSet { UserDefaults.standard.set(minutesOfDay, forKey: Self.minutesKey) }
+    }
+    /// 用户拒绝了通知权限（设置页据此给出引导）
+    @Published private(set) var authorizationDenied = false
+
+    private init() {
+        let d = UserDefaults.standard
+        enabled = d.bool(forKey: Self.enabledKey)
+        minutesOfDay = d.object(forKey: Self.minutesKey) as? Int ?? 21 * 60 + 30
+    }
+
+    var hour: Int { minutesOfDay / 60 }
+    var minute: Int { minutesOfDay % 60 }
+
+    /// 打开开关：先申请通知权限，同意后才真正打开
+    func enable() async {
+        let center = UNUserNotificationCenter.current()
+        guard await Self.ensureAuthorization(center) else {
+            authorizationDenied = true
+            enabled = false
+            center.removePendingNotificationRequests(withIdentifiers: [Self.notificationId])
+            return
+        }
+        authorizationDenied = false
+        enabled = true
+        schedule()
+    }
+
+    func disable() {
+        enabled = false
+        UNUserNotificationCenter.current()
+            .removePendingNotificationRequests(withIdentifiers: [Self.notificationId])
+    }
+
+    func setMinutesOfDay(_ minutes: Int) {
+        minutesOfDay = minutes
+        if enabled { schedule() }
+    }
+
+    /// App 启动时调用：开着就重新注册一遍
+    /// （系统清理待发通知、重装后待发列表丢失时能自动恢复）
+    func rescheduleIfEnabled() {
+        guard enabled else { return }
+        schedule()
+    }
+
+    private static func ensureAuthorization(_ center: UNUserNotificationCenter) async -> Bool {
+        let settings = await center.notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+            return true
+        case .notDetermined:
+            return (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+        default:
+            return false
+        }
+    }
+
+    private func schedule() {
+        let content = UNMutableNotificationContent()
+        content.title = "记一笔"
+        content.body = "今天还有账没记吗？花 10 秒补上吧。"
+        content.sound = .default
+
+        var comps = DateComponents()
+        comps.hour = hour
+        comps.minute = minute
+        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+        let request = UNNotificationRequest(identifier: Self.notificationId, content: content, trigger: trigger)
+
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [Self.notificationId])
+        center.add(request)
+    }
+}
+
+/// 设置页「记账提醒」：每日提醒开关 + 提醒时间
+struct ReminderSettingsView: View {
+    @ObservedObject private var reminder = ReminderManager.shared
+    @Environment(\.mainTabBarInset) private var tabBarInset
+
+    var body: some View {
+        List {
+            Section(footer: Text("每天在设定的时间提醒一次。提醒只在本机生效，不需要网络。")) {
+                Toggle("每日记账提醒", isOn: Binding(
+                    get: { reminder.enabled },
+                    set: { on in
+                        if on {
+                            Task { await reminder.enable() }
+                        } else {
+                            reminder.disable()
+                        }
+                    }
+                ))
+
+                if reminder.enabled {
+                    DatePicker("提醒时间", selection: Binding(
+                        get: { Self.today(at: reminder.minutesOfDay) },
+                        set: { reminder.setMinutesOfDay(Self.minutesOfDay(of: $0)) }
+                    ), displayedComponents: .hourAndMinute)
+                    .environment(\.locale, Locale(identifier: "zh_CN"))
+                }
+            }
+
+            if reminder.authorizationDenied {
+                Section {
+                    Text("通知权限没有开启：请在系统设置里找到「巢记+」，打开「通知」后回来重新打开开关。")
+                        .font(.footnote)
+                        .foregroundColor(Theme.expense)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("记账提醒")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: tabBarInset) }
+        .task { reminder.rescheduleIfEnabled() }
+    }
+
+    private static func minutesOfDay(of date: Date) -> Int {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (c.hour ?? 0) * 60 + (c.minute ?? 0)
+    }
+
+    private static func today(at minutes: Int) -> Date {
+        Calendar.current.date(
+            bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()
+        ) ?? Date()
     }
 }

@@ -109,6 +109,11 @@ struct SettingsView: View {
                         Label("字号", systemImage: "textformat.size")
                     }
                     NavigationLink {
+                        ReminderSettingsView()
+                    } label: {
+                        Label("记账提醒", systemImage: "bell.badge")
+                    }
+                    NavigationLink {
                         AccountCategoryOrderView()
                     } label: {
                         Label("账户类别顺序", systemImage: "arrow.up.arrow.down")
