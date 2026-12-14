@@ -11,6 +11,8 @@ struct SettingsView: View {
     @State private var showLogoutConfirm = false
     @State private var showServerSheet = false
     @State private var serverDraft = ""
+    /// 秒开模式（对齐钱迹）：打开 App 直接进记账页
+    @AppStorage("nestkeep.launchToEdit") private var launchToEdit = false
 
     var body: some View {
         NavigationView {
@@ -112,6 +114,9 @@ struct SettingsView: View {
                         ReminderSettingsView()
                     } label: {
                         Label("记账提醒", systemImage: "bell.badge")
+                    }
+                    Toggle(isOn: $launchToEdit) {
+                        Label("启动直接记账", systemImage: "bolt")
                     }
                     NavigationLink {
                         AccountCategoryOrderView()

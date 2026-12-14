@@ -84,6 +84,8 @@ struct MainTabView: View {
     @State private var pendingScreenshots: [Data] = []
     /// 是否正在展示截屏识别提示
     @State private var showScreenshotPrompt = false
+    /// 本次启动是否已经自动打开过记账页（秒开模式只在启动时触发一次）
+    @State private var didLaunchToEdit = false
 
     /// 底部导航条内容高度（不含底部安全区）。
     /// 通过环境值下发，供从页面内推入的二级页 / sheet 复用（它们自身在 tab 层级之外）。
@@ -186,7 +188,10 @@ struct MainTabView: View {
             }
         }
         // 启动时静默检查更新（有间隔节流，失败不打扰）
-        .onAppear { StartupMetrics.shared.markOnce("main-first-frame") }
+        .onAppear {
+            StartupMetrics.shared.markOnce("main-first-frame")
+            openEditorOnLaunchIfNeeded()
+        }
         // 订阅截屏批次：非空时弹「识别刚截的图？」提示
         .onReceive(screenshotWatcher.$pendingBatch) { batch in
             guard !batch.isEmpty else { return }
@@ -230,6 +235,19 @@ struct MainTabView: View {
                     }
                 }
             }
+        }
+    }
+
+    /// 秒开模式：设置了「启动直接记账」时，主界面一出现就拉起记账页。
+    /// 只在本次启动触发一次；有图片等着识别（分享扩展 / 截屏）时让位给识图流程。
+    private func openEditorOnLaunchIfNeeded() {
+        guard !didLaunchToEdit, UserDefaults.standard.bool(forKey: "nestkeep.launchToEdit") else { return }
+        didLaunchToEdit = true
+        guard !ShareReceiptStore.hasPendingImages(), pendingScreenshots.isEmpty,
+              shareRelay.pendingImages.isEmpty else { return }
+        // 等首帧布局稳定再弹，避免 onAppear 当帧弹 sheet 被系统丢弃
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            showAdd = true
         }
     }
 }
