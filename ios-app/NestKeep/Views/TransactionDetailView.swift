@@ -150,7 +150,7 @@ struct TransactionDetailView: View {
             }
             // 退款确认：生成一笔关联的退款收入
             .confirmationDialog("为这笔支出记一笔退款？", isPresented: $showRefundConfirm, titleVisibility: .visible) {
-                Button("记退款", role: .none) { Task { await runQuickAction { try await TransactionQuickActions.createRefund(for: transaction) } } }
+                Button("记退款", role: .none) { Task { await runQuickAction { [try await TransactionQuickActions.createRefund(for: transaction)] } } }
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("会新建一笔收入 \(AmountFormat.format(transaction.sourceAmount, currency: transaction.currency))，备注注明原账单，并打上「退款」标签。原账单保持不变。")
@@ -159,13 +159,23 @@ struct TransactionDetailView: View {
         .navigationViewStyle(.stack)
     }
 
-    /// 执行退款 / 报销操作：成功后通知上级刷新并关闭详情；失败留在本页显示原因
-    private func runQuickAction(_ action: @escaping () async throws -> Void) async {
+    /// 执行退款 / 报销操作：成功后把变更的交易并入本机副本、带数据通知上级立即刷新，
+    /// 并关闭详情；失败留在本页显示原因。
+    /// isEdit：true = 替换已有交易（改标签/报销，只重渲染不做汇总累加）；false = 新增（退款）。
+    private func runQuickAction(_ action: @escaping () async throws -> [Transaction], isEdit: Bool = false) async {
         quickBusy = true
         quickError = nil
         do {
-            try await action()
-            NotificationCenter.default.post(name: .transactionsChanged, object: nil)
+            let changed = try await action()
+            // 本地优先：改标签/报销是替换（insertTransactions 按 id 去重覆盖）、退款是新增
+            if !changed.isEmpty {
+                LocalLedgerStore.shared.insertTransactions(changed)
+                var userInfo: [AnyHashable: Any] = [Notification.Name.transactionsChangedAddedKey: changed]
+                if isEdit { userInfo[Notification.Name.transactionsChangedEditedKey] = true }
+                NotificationCenter.default.post(
+                    name: .transactionsChanged, object: nil, userInfo: userInfo
+                )
+            }
             onChanged?()
             dismiss()
         } catch {
@@ -342,7 +352,7 @@ struct TransactionDetailView: View {
                     actionButton(reimburseButtonTitle, icon: "checkmark.seal", primary: false,
                                  disabled: quickBusy || !(transaction.editable ?? true)) {
                         Task {
-                            await runQuickAction { try await TransactionQuickActions.toggleReimburse(transaction) }
+                            await runQuickAction({ [try await TransactionQuickActions.toggleReimburse(transaction)] }, isEdit: true)
                         }
                     }
                 }
@@ -470,8 +480,8 @@ enum TransactionQuickActions {
         return .none
     }
 
-    /// 切换报销标记：未标记 → 待报销 → 已报销 → 取消
-    static func toggleReimburse(_ tx: Transaction) async throws {
+    /// 切换报销标记：未标记 → 待报销 → 已报销 → 取消。返回更新后的交易供本地立即重渲染。
+    static func toggleReimburse(_ tx: Transaction) async throws -> Transaction {
         let tags = try await AppDataStore.shared.getTags().tags
         var names: [String: String] = [:]
         for t in tags { names[t.name] = t.id }
@@ -488,11 +498,11 @@ enum TransactionQuickActions {
         case .done:
             ids.remove(doneId)
         }
-        try await modify(tx, tagIds: Array(ids))
+        return try await modify(tx, tagIds: Array(ids))
     }
 
     /// 生成一笔关联原账单的退款收入
-    static func createRefund(for tx: Transaction) async throws {
+    static func createRefund(for tx: Transaction) async throws -> Transaction {
         let categories = try await AppDataStore.shared.getCategories()
         let refundTagId = try await ensureTag(named: refundTagName, knownIds: [:])
         let now = Date()
@@ -515,8 +525,7 @@ enum TransactionQuickActions {
             "/api/v1/transactions/add.json", method: .POST, body: req
         )
         AppDataStore.shared.invalidateAccounts()
-        // 本地优先：先把退款并入本机副本，列表立刻可见
-        LocalLedgerStore.shared.insertTransactions([created])
+        return created
     }
 
     /// 退款记到哪个收入分类：优先名字含「退款」的，否则第一个可见的收入叶子分类
@@ -538,8 +547,9 @@ enum TransactionQuickActions {
         return "退款：\(origin)（原账单 \(f.string(from: tx.date))）"
     }
 
-    /// 只改标签地保存：其余字段原样带回，图片 id 先从详情接口取回，避免被清空
-    private static func modify(_ tx: Transaction, tagIds: [String]) async throws {
+    /// 只改标签地保存：其余字段原样带回，图片 id 先从详情接口取回，避免被清空。
+    /// 返回 modify.json 的更新后完整交易，供调用方并入本机副本立即重渲染（不白丢）。
+    private static func modify(_ tx: Transaction, tagIds: [String]) async throws -> Transaction {
         let needsCategory = tx.transactionType == .expense || tx.transactionType == .income
         let isTransfer = tx.transactionType == .transfer
         let req = TransactionModifyRequest(
@@ -557,9 +567,10 @@ enum TransactionQuickActions {
             comment: tx.comment ?? "",
             geoLocation: tx.geoLocation
         )
-        let _: EmptyResult = try await APIClient.shared.request(
+        let updated: Transaction = try await APIClient.shared.request(
             "/api/v1/transactions/modify.json", method: .POST, body: req
         )
+        return updated
     }
 
     private struct DetailWithPictures: Decodable { let pictures: [PictureRef]? }
