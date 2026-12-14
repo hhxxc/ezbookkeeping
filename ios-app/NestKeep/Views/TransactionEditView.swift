@@ -444,6 +444,23 @@ private struct ShakeEffect: GeometryEffect {
     }
 }
 
+/// 骨架呼吸动效：缓慢明暗交替；系统「减弱动态效果」开启时保持静止
+private struct SkeletonPulse: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dimmed = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(dimmed ? 0.45 : 1)
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) {
+                    dimmed = true
+                }
+            }
+    }
+}
+
 /// 记账页（计算器风格）：
 /// 顶栏 关闭 · 类型切换 · 更多 → 分类图标网格 → 快捷条（账户/日期/图片）→ 备注+金额 → 自绘数字键盘。
 /// 金额支持 12+34.5-3 形式的顺序表达式；「再记」保存后不关页继续记下一笔。
@@ -516,9 +533,18 @@ struct TransactionEditView: View {
                         if vm.type == .modifyBalance {
                             adjustCard
                         }
-                        // 分类图标网格
+                        // 分类图标网格（数据未到时先用骨架占位，避免分类区一片空白）
                         if vm.needsCategory {
-                            categoryGrid
+                            Group {
+                                if categorySkeletonActive {
+                                    categorySkeleton
+                                        .transition(.opacity)
+                                } else {
+                                    categoryGrid
+                                        .transition(.opacity)
+                                }
+                            }
+                            .animation(.easeInOut(duration: 0.2), value: categorySkeletonActive)
                         }
                         chipsRow
                         amountRow
@@ -713,6 +739,31 @@ struct TransactionEditView: View {
     /// 当前选中分类所属的大类 id（用于宫格高亮）
     private var currentPrimaryId: String? {
         locateCategory(vm.categoryId)?.parent.id
+    }
+
+    /// 分类数据尚未到达（加载中且当前类型下一个分类都没有）
+    private var categorySkeletonActive: Bool {
+        vm.isLoading && primaryCategories.isEmpty
+    }
+
+    /// 分类区骨架：与真实网格同尺寸的圆 + 短条占位。淡入 0.2s，引用数据命中缓存时
+    /// 加载在几毫秒内完成，骨架基本不可见，不会闪一下
+    private var categorySkeleton: some View {
+        LazyVGrid(columns: categoryColumns, spacing: 14) {
+            ForEach(0..<10, id: \.self) { _ in
+                VStack(spacing: 5) {
+                    Circle()
+                        .fill(Color.primary.opacity(0.06))
+                        .frame(width: 44, height: 44)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                        .frame(width: 28, height: 14)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .modifier(SkeletonPulse())
+        .accessibilityHidden(true)
     }
 
     private var categoryGrid: some View {
