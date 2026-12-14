@@ -461,7 +461,9 @@ final class IPAFileDownloader: NSObject, URLSessionDownloadDelegate {
         self.destination = destination
 
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 20     // 无数据进展的最大间隔（被墙直连 hang 20s 就放弃换源）
+        // 续传时放宽请求超时：首次下载 20s 无进展即放弃（被墙直连 hang 20s 就换源）；
+        // 续传重试给 45s，弱网下临时卡顿有恢复余地，避免"超时→从头重下"的恶性循环。
+        cfg.timeoutIntervalForRequest = resumeData != nil ? 45 : 20
         cfg.timeoutIntervalForResource = 300   // 单次尝试的整体上限（续传重试各自计时）
         let session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
         self.session = session
@@ -707,21 +709,16 @@ final class UpdateStore: ObservableObject {
                         // 统一靠 Task.isCancelled 识别，避免取消后被当成普通失败换源续传。
                         if Task.isCancelled { return }
                         lastError = error
-                        if let de = error as? IPAFileDownloader.DownloadError {
-                            // 超时 = 该源当前连不上（典型：无代理直连 GitHub 被墙），
-                            // 原地续传只会继续 hang 满超时，直接换下一个源
-                            if de.isTimeout {
-                                IPAFileDownloader.clearResumeData(version: latest)
-                                break
-                            }
-                            // 有断点数据 → 落盘（下次启动也能续）并原地续传重试
-                            if let rd = de.resumeData, !rd.isEmpty {
-                                resumeData = rd
-                                IPAFileDownloader.saveResumeData(rd, sourceURL: candidate, version: latest)
-                                continue
-                            }
+                        if let de = error as? IPAFileDownloader.DownloadError,
+                           let rd = de.resumeData, !rd.isEmpty {
+                            // 有断点数据（含超时）→ 落盘（下次启动也能续）并在同源续传重试，
+                            // 避免从头重下。超时且无断点（一开始就没连上，如直连 GitHub 被墙）
+                            // 会 fallthrough 到换源——只有真正连不上的源才放弃。
+                            resumeData = rd
+                            IPAFileDownloader.saveResumeData(rd, sourceURL: candidate, version: latest)
+                            continue
                         }
-                        // 无断点（HTTP 错误页 / 内容不合法）：清掉残留断点，换下一个源
+                        // 无断点（HTTP 错误页 / 内容不合法 / 超时且从未连上）：清掉残留断点，换下一个源
                         IPAFileDownloader.clearResumeData(version: latest)
                         break
                     }
