@@ -444,8 +444,8 @@ struct UpdateResultSheet: View {
         .padding(.horizontal, 32)
     }
 
-    private func byteText(_ n: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
+    private func mbText(_ n: Int64) -> String {
+        String(format: "%.1f MB", Double(n) / 1024 / 1024)
     }
 
     /// 按 IPA 下载状态渲染主路径控件（下载中 / 完成 / 失败各一态）。
@@ -465,15 +465,27 @@ struct UpdateResultSheet: View {
 
         case .downloading(let received, let total):
             if let total, total > 0 {
-                ProgressView(value: Double(received), total: Double(total))
-                    .padding(.horizontal, 48)
+                VStack(spacing: 6) {
+                    Text("\(Int(Double(received) / Double(total) * 100))%")
+                        .font(.system(size: 15, weight: .semibold))
+                        .monospacedDigit()
+                    ProgressView(value: Double(received), total: Double(total))
+                    Text("\(mbText(received)) / \(mbText(total))")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 48)
             } else {
-                ProgressView()
+                VStack(spacing: 6) {
+                    ProgressView()
+                    Text("正在下载… \(mbText(received))")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 48)
             }
-            Text("正在下载… \(byteText(received))\(total.map { " / \(byteText($0))" } ?? "")")
-                .font(.footnote)
-                .foregroundColor(.secondary)
-                .monospacedDigit()
             Button("取消下载") { updateStore.cancelDownload() }
                 .font(.footnote)
                 .foregroundColor(.secondary)
