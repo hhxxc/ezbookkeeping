@@ -13,6 +13,11 @@ struct TransactionDetailView: View {
     @State private var showEdit = false
     @State private var showDuplicate = false
     @State private var didEdit = false
+    /// 退款 / 报销标记执行中
+    @State private var quickBusy = false
+    @State private var quickError: String?
+    /// 退款确认框
+    @State private var showRefundConfirm = false
     /// 完整分类（icon/颜色映射）；内嵌 brief 只有 id/name
     @State private var category: TransactionCategory?
     /// 标签详情（名字 + 颜色，芯片渲染用）
@@ -143,8 +148,30 @@ struct TransactionDetailView: View {
             .sheet(isPresented: $showDuplicate) {
                 TransactionEditView(transaction: transaction, mode: .duplicate, onSaved: { onChanged?() })
             }
+            // 退款确认：生成一笔关联的退款收入
+            .confirmationDialog("为这笔支出记一笔退款？", isPresented: $showRefundConfirm, titleVisibility: .visible) {
+                Button("记退款", role: .none) { Task { await runQuickAction { try await TransactionQuickActions.createRefund(for: transaction) } } }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("会新建一笔收入 \(AmountFormat.format(transaction.sourceAmount, currency: transaction.currency))，备注注明原账单，并打上「退款」标签。原账单保持不变。")
+            }
         }
         .navigationViewStyle(.stack)
+    }
+
+    /// 执行退款 / 报销操作：成功后通知上级刷新并关闭详情；失败留在本页显示原因
+    private func runQuickAction(_ action: @escaping () async throws -> Void) async {
+        quickBusy = true
+        quickError = nil
+        do {
+            try await action()
+            NotificationCenter.default.post(name: .transactionsChanged, object: nil)
+            onChanged?()
+            dismiss()
+        } catch {
+            quickError = (error as? APIError)?.errorDescription ?? error.localizedDescription
+        }
+        quickBusy = false
     }
 
     // MARK: - Hero 卡（分类图标 + 金额 + 标签芯片）
@@ -294,17 +321,49 @@ struct TransactionDetailView: View {
     // MARK: - 操作区（复制 + 编辑）
 
     private var actionBar: some View {
-        HStack(spacing: 12) {
-            actionButton("复制为新交易", icon: "doc.on.doc", primary: false,
-                         disabled: transaction.transactionType == .modifyBalance) {
-                showDuplicate = true
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                actionButton("复制为新交易", icon: "doc.on.doc", primary: false,
+                             disabled: transaction.transactionType == .modifyBalance) {
+                    showDuplicate = true
+                }
+                actionButton("编辑", icon: "pencil", primary: true,
+                             disabled: !(transaction.editable ?? true)) {
+                    showEdit = true
+                }
             }
-            actionButton("编辑", icon: "pencil", primary: true,
-                         disabled: !(transaction.editable ?? true)) {
-                showEdit = true
+            // 支出类快捷操作：退款（生成关联的退款收入）/ 报销标记（标签承载）
+            if transaction.transactionType == .expense {
+                HStack(spacing: 12) {
+                    actionButton("退款", icon: "arrow.uturn.backward", primary: false,
+                                 disabled: quickBusy || !(transaction.editable ?? true)) {
+                        showRefundConfirm = true
+                    }
+                    actionButton(reimburseButtonTitle, icon: "checkmark.seal", primary: false,
+                                 disabled: quickBusy || !(transaction.editable ?? true)) {
+                        Task {
+                            await runQuickAction { try await TransactionQuickActions.toggleReimburse(transaction) }
+                        }
+                    }
+                }
+            }
+            if let error = quickError {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundColor(Theme.expense)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.top, 4)
+    }
+
+    /// 报销按钮文案：未标记 →「标记待报销」；待报销 →「报销完成」；已报销 →「取消报销」
+    private var reimburseButtonTitle: String {
+        switch TransactionQuickActions.reimburseState(transaction, tagById: tagById) {
+        case .none: return "标记待报销"
+        case .pending: return "报销完成"
+        case .done: return "取消报销"
+        }
     }
 
     private func actionButton(_ title: String, icon: String, primary: Bool,
@@ -385,7 +444,159 @@ struct TransactionDetailView: View {
     static func fullDateTime(_ d: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "yyyy年M月d日 HH:mm"
+         f.dateFormat = "yyyy年M月d日 HH:mm"
         return f.string(from: d)
+    }
+}
+
+// MARK: - 快捷操作：退款 / 报销标记
+
+/// 不改后端数据结构，用「标签 + 关联备注」承载退款与报销：
+/// - 报销：给支出账单打「待报销」/「已报销」标签，在账单筛选里按标签筛选即可看待报销清单
+/// - 退款：以原账单的金额和账户新建一笔收入，备注注明原账单，并打「退款」标签；原账单不动
+///   （后端不接受负数金额，退款只能记成收入，会计入收入而不是冲减支出）
+@MainActor
+enum TransactionQuickActions {
+    static let pendingReimburseTagName = "待报销"
+    static let reimbursedTagName = "已报销"
+    static let refundTagName = "退款"
+
+    enum ReimburseState { case none, pending, done }
+
+    static func reimburseState(_ tx: Transaction, tagById: [String: TransactionTag]) -> ReimburseState {
+        let names = Set((tx.tagIds ?? []).compactMap { tagById[$0]?.name })
+        if names.contains(reimbursedTagName) { return .done }
+        if names.contains(pendingReimburseTagName) { return .pending }
+        return .none
+    }
+
+    /// 切换报销标记：未标记 → 待报销 → 已报销 → 取消
+    static func toggleReimburse(_ tx: Transaction) async throws {
+        let tags = try await AppDataStore.shared.getTags().tags
+        var names: [String: String] = [:]
+        for t in tags { names[t.name] = t.id }
+        let pendingId = try await ensureTag(named: pendingReimburseTagName, knownIds: names)
+        let doneId = try await ensureTag(named: reimbursedTagName, knownIds: names)
+
+        var ids = Set(tx.tagIds ?? [])
+        switch reimburseState(tx, tagById: nameToId(tags)) {
+        case .none:
+            ids.insert(pendingId)
+        case .pending:
+            ids.remove(pendingId)
+            ids.insert(doneId)
+        case .done:
+            ids.remove(doneId)
+        }
+        try await modify(tx, tagIds: Array(ids))
+    }
+
+    /// 生成一笔关联原账单的退款收入
+    static func createRefund(for tx: Transaction) async throws {
+        let categories = try await AppDataStore.shared.getCategories()
+        let refundTagId = try await ensureTag(named: refundTagName, knownIds: [:])
+        let now = Date()
+        let req = TransactionCreateRequest(
+            type: TransactionType.income.rawValue,
+            categoryId: pickRefundCategory(categories),
+            time: Int64(now.timeIntervalSince1970),
+            utcOffset: TimeZone.current.secondsFromGMT(for: now) / 60,
+            sourceAccountId: tx.sourceAccountId ?? "",
+            destinationAccountId: nil,
+            sourceAmount: tx.sourceAmount,
+            destinationAmount: nil,
+            comment: refundComment(for: tx),
+            tagIds: [refundTagId],
+            pictureIds: [],
+            geoLocation: nil,
+            clientSessionId: UUID().uuidString
+        )
+        let created: Transaction = try await APIClient.shared.request(
+            "/api/v1/transactions/add.json", method: .POST, body: req
+        )
+        AppDataStore.shared.invalidateAccounts()
+        // 本地优先：先把退款并入本机副本，列表立刻可见
+        LocalLedgerStore.shared.insertTransactions([created])
+    }
+
+    /// 退款记到哪个收入分类：优先名字含「退款」的，否则第一个可见的收入叶子分类
+    private static func pickRefundCategory(_ categories: [TransactionCategory]) -> String {
+        var leaves: [TransactionCategory] = []
+        for cat in categories where cat.type == TransactionCategoryType.income.rawValue && cat.hidden != true {
+            let subs = (cat.subCategories ?? []).filter { $0.hidden != true }
+            if subs.isEmpty { leaves.append(cat) } else { leaves.append(contentsOf: subs) }
+        }
+        return leaves.first { $0.name.contains(refundTagName) }?.id ?? leaves.first?.id ?? ""
+    }
+
+    /// 退款备注：「退款：原备注（原账单 M月d日）」，原账单没有备注时用分类名
+    private static func refundComment(for tx: Transaction) -> String {
+        let origin = (tx.comment?.isEmpty == false) ? tx.comment! : (tx.categoryName ?? "")
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日"
+        return "退款：\(origin)（原账单 \(f.string(from: tx.date))）"
+    }
+
+    /// 只改标签地保存：其余字段原样带回，图片 id 先从详情接口取回，避免被清空
+    private static func modify(_ tx: Transaction, tagIds: [String]) async throws {
+        let needsCategory = tx.transactionType == .expense || tx.transactionType == .income
+        let isTransfer = tx.transactionType == .transfer
+        let req = TransactionModifyRequest(
+            id: tx.id,
+            categoryId: needsCategory ? (tx.categoryId ?? "0") : "0",
+            time: tx.time,
+            utcOffset: tx.utcOffset ?? (TimeZone.current.secondsFromGMT(for: tx.date) / 60),
+            sourceAccountId: tx.sourceAccountId ?? "",
+            destinationAccountId: isTransfer ? (tx.destinationAccountId ?? "0") : "0",
+            sourceAmount: tx.sourceAmount,
+            destinationAmount: isTransfer ? (tx.destinationAmount ?? 0) : 0,
+            hideAmount: tx.hideAmount ?? false,
+            tagIds: tagIds,
+            pictureIds: try await pictureIds(of: tx.id),
+            comment: tx.comment ?? "",
+            geoLocation: tx.geoLocation
+        )
+        let _: EmptyResult = try await APIClient.shared.request(
+            "/api/v1/transactions/modify.json", method: .POST, body: req
+        )
+    }
+
+    private struct DetailWithPictures: Decodable { let pictures: [PictureRef]? }
+    private struct PictureRef: Decodable { let id: String? }
+
+    private static func pictureIds(of id: String) async throws -> [String] {
+        let detail: DetailWithPictures = try await APIClient.shared.request(
+            "/api/v1/transactions/get.json",
+            query: [
+                URLQueryItem(name: "id", value: id),
+                URLQueryItem(name: "with_pictures", value: "true")
+            ]
+        )
+        return (detail.pictures ?? []).compactMap(\.id)
+    }
+
+    private static func nameToId(_ tags: [TransactionTag]) -> [String: TransactionTag] {
+        var map: [String: TransactionTag] = [:]
+        for t in tags { map[t.id] = t }
+        return map
+    }
+
+    /// 确保名为 name 的标签存在（没有就新建），返回 id。
+    /// `knownIds` 是调用前已知的「名称 → id」，避免同一轮里重复查库
+    private static func ensureTag(named name: String, knownIds: [String: String]) async throws -> String {
+        if let id = knownIds[name] { return id }
+        if let found = try await AppDataStore.shared.getTags().tags.first(where: { $0.name == name }) {
+            return found.id
+        }
+        let _: EmptyResult = try await APIClient.shared.request(
+            "/api/v1/transaction/tags/add.json", method: .POST,
+            body: TagCreateRequest(groupId: "0", name: name)
+        )
+        AppDataStore.shared.invalidateTags()
+        if let created = try await AppDataStore.shared.getTags(force: true).tags.first(where: { $0.name == name }) {
+            return created.id
+        }
+        throw APIError.invalidResponse
     }
 }
