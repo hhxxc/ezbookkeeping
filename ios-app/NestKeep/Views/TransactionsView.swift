@@ -933,8 +933,6 @@ struct TransactionsView: View {
     @State private var editing: Transaction?
     @State private var duplicating: Transaction?
     @State private var detail: Transaction?
-    /// 首页搜索入口：推入账单列表页时自动聚焦搜索框（消费后由 onChange 复位）
-    @State private var pushListWithSearch = false
     /// 账单列表独立页（点击汇总卡从右侧滑入）；筛选/搜索入口都在该页
     @State private var showListPage = false
     /// 列表 / 日历 两种浏览方式（对齐 Web 的 TransactionListPageType）
@@ -1132,11 +1130,15 @@ struct TransactionsView: View {
                             .allowsHitTesting(!firstLoading)
 
                         // 检索框（首页入口）：样式与账单列表页搜索框一致，
-                        // 点击推入列表页并自动聚焦搜索框，不直接在首页输入
-                        Button {
-                            pushListWithSearch = true
-                            openListPage()
-                        } label: {
+                        // 点击推入列表页并自动聚焦搜索框，不直接在首页输入。
+                        // 用内联 NavigationLink 直接 push，不再走 Button+隐藏 isActive 链接
+                        // （该写法在 iOS 15 会卡在“已激活”状态，点击手势正常但页面推不进——
+                        // 同区间行/年度分析入口修复）。
+                        NavigationLink(destination: BillListPageView(vm: vm,
+                            onEdit: { editing = $0 },
+                            onDuplicate: { duplicating = $0 },
+                            onDetail: { detail = $0 },
+                            focusSearchOnAppear: true)) {
                             HStack(spacing: 8) {
                                 // 自绘放大镜 17pt（等效原 SF 14pt 字形约 13pt）
                                 Image.homeIcon("fn-search", size: 17)
@@ -1218,15 +1220,15 @@ struct TransactionsView: View {
             // 同时清掉筛选态/搜索词，避免"不点清除就一直在"的残留
             .onChange(of: showListPage) { visible in
                 if !visible {
-                    pushListWithSearch = false
                     if vm.isFiltering { vm.clearFilter() }
                 }
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            // 隐藏的编程式导航链接（iOS 15 手法）：日历与账单列表走系统 push。
-            // 区间行不再放这里：Button 置位 + isActive 在 iOS 15 上会卡在“已激活”状态，
-            // 表现为点击手势正常识别、页面却始终不 push（本次真机日志已确认）。
-            .background(
+            // 编程式导航链接（服务于汇总卡 onTapGesture 与日历选日期后的列表页推入）。
+            // 放 overlay 而非 background：iOS 15 上 background 里的 NavigationLink(isActive:)
+            // 会偶发卡在“已激活”状态（点击手势正常但页面不 push），overlay 参与正常视图层级更可靠。
+            // 搜索框/区间行入口已改为内联 NavigationLink，不依赖这里。
+            .overlay(
                 VStack {
                     NavigationLink(
                         destination: CalendarPageView(vm: calendarVM) { date in
@@ -1247,7 +1249,7 @@ struct TransactionsView: View {
                             duplicating = tx
                         }, onDetail: { tx in
                             detail = tx
-                        }, focusSearchOnAppear: pushListWithSearch),
+                        }),
                         isActive: $showListPage
                     ) { EmptyView() }
                 }
