@@ -613,16 +613,19 @@ struct TransactionEditView: View {
 
             Spacer(minLength: 8)
 
-            // 更多（时区/位置/标签）
+            // 更多（时区/位置/标签）：与左侧关闭键同款 34pt 圆形底衬，图标换成省略号
+            // （原来的 plus.circle 看着像「新增」）
             Button {
                 showMoreSheet = true
             } label: {
-                Image(systemName: "plus.circle")
-                    .font(.system(size: 20))
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(HomePalette.ink)
                     .frame(width: 34, height: 34)
+                    .background(Circle().fill(Color.primary.opacity(0.06)))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("更多设置")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
