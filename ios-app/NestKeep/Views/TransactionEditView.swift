@@ -11,6 +11,46 @@ enum TransactionEditMode {
     case duplicate      // 复制新增（保留内容、不带 id，走 add.json）
 }
 
+/// 分类使用次数（本机统计）。记账页用它把常用分类排到前面，减少翻找。
+/// 只记新增/复制的保存（编辑已有交易不算一次「使用」）；选小类时其所属大类也计一次。
+enum CategoryUsage {
+    private static let key = "nestkeep.categoryUsage"
+    /// 防止无限增长：超过条数上限时丢掉计数最少的
+    private static let maxEntries = 400
+
+    static func counts() -> [String: Int] {
+        UserDefaults.standard.dictionary(forKey: key) as? [String: Int] ?? [:]
+    }
+
+    static func bump(categoryId: String, parentPrimaryId: String?) {
+        guard !categoryId.isEmpty else { return }
+        var c = counts()
+        c[categoryId, default: 0] += 1
+        if let parent = parentPrimaryId, parent != categoryId {
+            c[parent, default: 0] += 1
+        }
+        if c.count > maxEntries {
+            let keep = c.sorted { $0.value > $1.value }.prefix(maxEntries / 2)
+            c = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+        }
+        UserDefaults.standard.set(c, forKey: key)
+    }
+
+    /// 按使用次数降序稳定排序；次数相同（含都没用过）保持传入的原始顺序。
+    /// 没有任何使用记录时原样返回。
+    static func sorted<T>(_ items: [T], id: (T) -> String) -> [T] {
+        let usage = counts()
+        guard !usage.isEmpty else { return items }
+        return items.enumerated()
+            .sorted { a, b in
+                let sa = usage[id(a.element)] ?? 0
+                let sb = usage[id(b.element)] ?? 0
+                return sa != sb ? sa > sb : a.offset < b.offset
+            }
+            .map(\.element)
+    }
+}
+
 /// 新增 / 编辑 / 复制交易。
 /// 支持 支出 / 收入 / 转账 / 余额调整 四种类型（对齐手机端 Web）。
 @MainActor
@@ -311,6 +351,8 @@ final class TransactionEditViewModel: ObservableObject {
             isLoading = false
             // 交易落库改变账户余额 → 失效账户缓存（AppDataStore 也监听 transactionsChanged，此处直接调用更可靠）
             AppDataStore.shared.invalidateAccounts()
+            // 记一次分类使用次数：下次进记账页，常用分类排在前面
+            recordCategoryUsage()
             // 本地优先：先把新交易并进本机副本，首页/账单列表收到通知即可重渲染
             // （后台同步随后用服务端整月数据覆盖，最终以服务端为准）
             if !createdTransactions.isEmpty {
@@ -346,6 +388,20 @@ final class TransactionEditViewModel: ObservableObject {
         installmentEnabled = false
         installmentName = ""
         clientSessionId = UUID().uuidString
+    }
+
+    /// 统计本次保存用到的分类（仅新增/复制；编辑已有交易不计）
+    private func recordCategoryUsage() {
+        guard mode != .edit, needsCategory else { return }
+        var parentId: String?
+        for cat in categories {
+            if cat.id == categoryId { break }
+            if let subs = cat.subCategories, subs.contains(where: { $0.id == categoryId }) {
+                parentId = cat.id
+                break
+            }
+        }
+        CategoryUsage.bump(categoryId: categoryId, parentPrimaryId: parentId)
     }
 
     /// 删除当前编辑的交易（仅编辑模式）。成功后置 didSave，由页面统一关闭并回调 onSaved。
@@ -709,19 +765,19 @@ struct TransactionEditView: View {
 
     // MARK: - 分类网格（先大类、点击展开小类，对齐移动端 Web 快捷布局交互）
 
-    /// 当前交易类型的一级分类（过滤隐藏）
+    /// 当前交易类型的一级分类（过滤隐藏；常用靠前）
     private var primaryCategories: [TransactionCategory] {
-        vm.categories.filter { cat in
+        CategoryUsage.sorted(vm.categories.filter { cat in
             if cat.hidden == true { return false }
             if vm.type == .income { return cat.type == TransactionCategoryType.income.rawValue }
             if vm.type == .expense { return cat.type == TransactionCategoryType.expense.rawValue }
             return true
-        }
+        }, id: \.id)
     }
 
-    /// 某大类下可见的子分类
+    /// 某大类下可见的子分类（常用靠前）
     private func visibleSubCategories(of cat: TransactionCategory) -> [TransactionCategory] {
-        (cat.subCategories ?? []).filter { $0.hidden != true }
+        CategoryUsage.sorted((cat.subCategories ?? []).filter { $0.hidden != true }, id: \.id)
     }
 
     /// 按 id 定位分类：返回其所属大类与自身（若自身即大类则 sub 为 nil）
