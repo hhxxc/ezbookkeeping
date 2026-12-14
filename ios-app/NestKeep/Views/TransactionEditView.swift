@@ -348,6 +348,30 @@ final class TransactionEditViewModel: ObservableObject {
         clientSessionId = UUID().uuidString
     }
 
+    /// 删除当前编辑的交易（仅编辑模式）。成功后置 didSave，由页面统一关闭并回调 onSaved。
+    /// 接口与账单列表左滑删除一致：POST /transactions/delete.json
+    func delete() async {
+        guard mode == .edit, let id = originalId else { return }
+        isLoading = true
+        error = nil
+        do {
+            let req = TransactionDeleteRequest(id: id)
+            let _: EmptyResult = try await APIClient.shared.request(
+                "/api/v1/transactions/delete.json", method: .POST, body: req
+            )
+            isLoading = false
+            AppDataStore.shared.invalidateAccounts()
+            // 本机副本同步移除（按原交易日期定位所在月份：编辑页里日期可能已被改过）；
+            // 汇总/账户余额交给自动同步收尾
+            LocalLedgerStore.shared.removeTransaction(id: id, at: pending?.date ?? date)
+            NotificationCenter.default.post(name: .transactionsChanged, object: nil)
+            didSave = true
+        } catch {
+            isLoading = false
+            self.error = (error as? APIError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
     /// 计算器表达式求值：数字 + 加号/减号，顺序求值（无优先级，与记账 App 一致）。
     /// 纯数字（如 "12.5"）也走这条路径；任一段非法返回 nil。
     static func evaluateExpression(_ raw: String) -> Decimal? {
@@ -477,6 +501,13 @@ struct TransactionEditView: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 12) {
+                        // 编辑 / 复制：左上角点明当前在做什么（新增是默认场景，不占这一行）
+                        if let title = modeTitle {
+                            Text(title)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         // 转账：转出/转入账户卡
                         if vm.type == .transfer {
                             transferCard
@@ -580,6 +611,15 @@ struct TransactionEditView: View {
     }
 
     // MARK: - 顶栏
+
+    /// 非「新增」模式的页面标题：编辑 →「编辑交易」，复制 →「复制为新交易」
+    private var modeTitle: String? {
+        switch mode {
+        case .edit: return "编辑交易"
+        case .duplicate: return "复制为新交易"
+        case .add: return nil
+        }
+    }
 
     private var topBar: some View {
         HStack(spacing: 12) {
@@ -1521,6 +1561,7 @@ private struct TransactionPictureSheet: View {
 private struct TransactionMoreSheet: View {
     @ObservedObject var vm: TransactionEditViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmDelete = false
 
     var body: some View {
         NavigationView {
@@ -1562,6 +1603,28 @@ private struct TransactionMoreSheet: View {
                             }
                             .buttonStyle(.plain)
                         }
+
+                        // 仅编辑模式：删除入口（原来要退出编辑页另找）
+                        if vm.mode == .edit {
+                            Button {
+                                confirmDelete = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "trash")
+                                    Text("删除这笔交易")
+                                }
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundColor(Theme.expense)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(Theme.expense.opacity(0.12))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(vm.isLoading)
+                        }
                     }
                     .padding(16)
                 }
@@ -1578,6 +1641,20 @@ private struct TransactionMoreSheet: View {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("取消") { dismiss() }
                 }
+            }
+            .confirmationDialog("删除这笔交易？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    Task {
+                        // 先收起「更多」弹层再删：删除成功会关闭整个编辑页，
+                        // 嵌套弹层没收完时 dismiss 只会关掉最上面那层
+                        dismiss()
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        await vm.delete()
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("删除后无法恢复")
             }
         }
         // iOS 15：sheet 内 NavigationView 压成 stack
