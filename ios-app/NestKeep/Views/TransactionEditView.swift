@@ -605,6 +605,29 @@ struct TransactionEditView: View {
                             TagSelector(tags: vm.tags, groups: vm.tagGroups, selected: $vm.selectedTagIds)
                         }
                     }
+                    Section(header: Text("交易类型")) {
+                        Button {
+                            vm.type = vm.type == .modifyBalance ? .expense : .modifyBalance
+                            showMoreSheet = false
+                        } label: {
+                            HStack {
+                                Text("余额调整")
+                                    .foregroundColor(.primary)
+                                Spacer()
+                                if vm.type == .modifyBalance {
+                                    Text("已开启")
+                                        .font(.subheadline)
+                                        .foregroundColor(.secondary)
+                                    Image(systemName: "checkmark")
+                                        .foregroundColor(Theme.brand)
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(Color(.tertiaryLabel))
+                                }
+                            }
+                        }
+                    }
                 }
                 .navigationTitle("更多")
                 .navigationBarTitleDisplayMode(.inline)
@@ -635,12 +658,16 @@ struct TransactionEditView: View {
 
             Spacer(minLength: 8)
 
-            // 类型切换
+            // 类型切换：常驻三段；余额调整是低频操作，入口放在「更多」里
             Picker("", selection: $vm.type) {
                 Text("支出").tag(TransactionType.expense)
                 Text("收入").tag(TransactionType.income)
                 Text("转账").tag(TransactionType.transfer)
-                Text("余额调整").tag(TransactionType.modifyBalance)
+                // 处于余额调整模式时补上这一段，保证分段控件始终有选中态
+                // （selection 不在选项里时选中项会丢失），点其余三段即可退出
+                if vm.type == .modifyBalance {
+                    Text("余额调整").tag(TransactionType.modifyBalance)
+                }
             }
             .pickerStyle(.segmented)
             .frame(maxWidth: 260)
