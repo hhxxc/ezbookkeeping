@@ -959,7 +959,21 @@ struct TransactionEditView: View {
     /// 金额编辑行：独立出来，不再藏在备注行右侧当只读文字。
     /// 点整行 = 「按数字键重新输金额」；右侧 × 一键清空；复制/编辑带入金额时自动进替换态。
     private var amountRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
+            // 表达式原式：金额区显示的是求值结果，输完运算符后的数字就看不到自己敲了什么，
+            // 这里补一行小字回显原式（只在含运算符且已求出结果时出现）
+            if let tape = expressionTape {
+                HStack {
+                    Spacer(minLength: 0)
+                    Text(tape)
+                        .font(.system(size: 13))
+                        .monospacedDigit()
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                .transition(.opacity)
+            }
+
             HStack(spacing: 10) {
                 Text("金额")
                     .font(.system(size: 13))
@@ -1009,11 +1023,27 @@ struct TransactionEditView: View {
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .animation(.easeInOut(duration: 0.15), value: expressionTape)
         .onTapGesture {
             // 分期名称键盘弹着时点金额，先收键盘再切回自绘数字键盘
             installmentFieldFocused = false
             amountReplaceNext = true
         }
+    }
+
+    /// 表达式原式回显（如「12 + 34 =」）：仅当含运算符且表达式完整（能求出结果）时返回；
+    /// 未输完时金额区本身就显示原式，不重复
+    private var expressionTape: String? {
+        let trimmed = vm.amountText.trimmingCharacters(in: .whitespaces)
+        guard trimmed.contains("+") || trimmed.contains("-"),
+              TransactionEditViewModel.evaluateExpression(trimmed) != nil else { return nil }
+        return trimmed.map { ch -> String in
+            switch ch {
+            case "+": return " + "
+            case "-": return " − "
+            default: return String(ch)
+            }
+        }.joined() + " ="
     }
 
     /// 备注行：只展示文本，点整行 / ✎ 进独立备注面板编辑。
