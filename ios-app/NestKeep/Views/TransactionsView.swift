@@ -933,8 +933,6 @@ struct TransactionsView: View {
     @State private var editing: Transaction?
     @State private var duplicating: Transaction?
     @State private var detail: Transaction?
-    /// 点击区间行 → 推入「区间详情页」（对齐 Web 的 /transaction/list?dateType=...）
-    @State private var detailContext: RangeDetailContext?
     /// 首页搜索入口：推入账单列表页时自动聚焦搜索框（消费后由 onChange 复位）
     @State private var pushListWithSearch = false
     /// 账单列表独立页（点击汇总卡从右侧滑入）；筛选/搜索入口都在该页
@@ -1225,7 +1223,9 @@ struct TransactionsView: View {
                 }
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            // 隐藏的编程式导航链接（iOS 15 手法）：三个二级页全部走系统 push
+            // 隐藏的编程式导航链接（iOS 15 手法）：日历与账单列表走系统 push。
+            // 区间行不再放这里：Button 置位 + isActive 在 iOS 15 上会卡在“已激活”状态，
+            // 表现为点击手势正常识别、页面却始终不 push（本次真机日志已确认）。
             .background(
                 VStack {
                     NavigationLink(
@@ -1250,8 +1250,6 @@ struct TransactionsView: View {
                         }, focusSearchOnAppear: pushListWithSearch),
                         isActive: $showListPage
                     ) { EmptyView() }
-
-                    NavigationLink(destination: detailDestination, isActive: detailActive) { EmptyView() }
                 }
             )
         }
@@ -1356,25 +1354,6 @@ struct TransactionsView: View {
             router.pendingTransactionFilter = nil
             openListPage()
         }
-    }
-
-    /// 区间详情页的 push 目标（detailContext 非空时才有内容）
-    private var detailDestination: some View {
-        Group {
-            if let ctx = detailContext {
-                RangeDetailView(context: ctx, mainVM: vm)
-            } else {
-                EmptyView()
-            }
-        }
-    }
-
-    /// 由 RangeDetailContext 派生的 isActive 绑定（pop 时清空 context）
-    private var detailActive: Binding<Bool> {
-        Binding(
-            get: { detailContext != nil },
-            set: { if !$0 { detailContext = nil } }
-        )
     }
 
     /// 极简顶部工具行：月份切换 + 搜索/清筛选 + 列表·日历切换 + 筛选 + 新增。
@@ -1710,15 +1689,20 @@ struct TransactionsView: View {
     private var periodCard: some View {
         VStack(spacing: 0) {
             ForEach(Array(OverviewPeriod.allCases.enumerated()), id: \.element.id) { idx, period in
-                Button {
-                    // 对齐 Web：点区间行 → 推入区间详情页（/transaction/list?dateType=...）
-                    if let r = vm.ranges[period] {
-                        detailContext = RangeDetailContext(period: period, range: r)
+                // 区间入口直接携带 NavigationLink，由系统接管 push。
+                // 不再用 Button 改 detailContext + 隐藏 isActive 链接：该写法在 iOS 15
+                // 会偶发状态卡住，之后每次点击都只有手势日志、没有导航（同年度分析入口修复）。
+                if let range = vm.ranges[period] {
+                    NavigationLink(destination: RangeDetailView(
+                        context: RangeDetailContext(period: period, range: range),
+                        mainVM: vm
+                    )) {
+                        periodRow(period)
                     }
-                } label: {
+                    .buttonStyle(.plain)
+                } else {
                     periodRow(period)
                 }
-                .buttonStyle(.plain)
                 if idx < OverviewPeriod.allCases.count - 1 {
                     // 58 = 行左 padding 14 + 图标 32 + 间距 12，分隔线与标题文字左缘对齐
                     Divider().padding(.leading, 58)
