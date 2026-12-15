@@ -548,18 +548,15 @@ struct TransactionEditView: View {
     @State private var expandedPrimaryId: String?
     /// 分期名称输入框聚焦状态：聚焦即弹系统键盘，
     /// 此时必须隐藏自绘数字键盘，否则两块键盘叠加占满整屏
-    /// （备注已改成独立面板输入，不再参与这个切换）
     @FocusState private var installmentFieldFocused: Bool
-    /// 系统键盘是否正在显示（分期名称聚焦中）
-    private var systemKeyboardShown: Bool { installmentFieldFocused }
+    /// 备注输入框聚焦状态：与分期名称同理，聚焦即隐藏自绘键盘、弹系统键盘
+    @FocusState private var noteFieldFocused: Bool
+    /// 系统键盘是否正在显示（分期名称 / 备注任一聚焦中）
+    private var systemKeyboardShown: Bool { installmentFieldFocused || noteFieldFocused }
     /// 「再记」成功后的轻提示
     @State private var flashText: String?
     /// 复制/编辑带入了原金额：下一次按数字键先清空再输入，避免 100.00 变成 100.005
     @State private var amountReplaceNext = false
-    /// 备注编辑面板（独立 sheet 输入，避免系统键盘挤掉自绘数字键盘后页面中段留一大片空白）
-    @State private var showNoteSheet = false
-    /// 点「清空备注」的瞬间屏蔽整行点击，避免同一次触摸又把备注面板弹出来
-    @State private var suppressNoteSheetTap = false
     /// 金额卡抖动计数（金额校验失败时 +1）
     @State private var amountShakeCount: CGFloat = 0
     /// 保存成功后的回调（识图页预填编辑场景：成功后从识别结果列表移除该条）
@@ -692,9 +689,6 @@ struct TransactionEditView: View {
         }
         .sheet(isPresented: $showDateSheet) {
             TransactionDateSheet(date: $vm.date)
-        }
-        .sheet(isPresented: $showNoteSheet) {
-            TransactionNoteSheet(comment: $vm.comment)
         }
         .sheet(isPresented: $showPictureSheet) {
             TransactionPictureSheet(vm: vm)
@@ -1216,29 +1210,24 @@ struct TransactionEditView: View {
         }.joined() + " ="
     }
 
-    /// 备注行：只展示文本，点整行 / ✎ 进独立备注面板编辑。
-    /// 不做内联 TextField：内联输入会弹系统键盘、把自绘数字键盘挤掉，
-    /// 内容不到一屏时页面中段会出现一大片空白（观感像页面错位）。
+    /// 备注行：内联 TextField 就地编辑，点一下直接输入。
+    /// 不再二次弹独立 sheet（太冗余）；聚焦时隐藏自绘数字键盘、弹系统键盘，
+    /// 失焦后数字键盘自动回来（同分期名称的键盘切换机制）。
     private var noteRow: some View {
         HStack(spacing: 10) {
             Image(systemName: "text.alignleft")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(Color(.tertiaryLabel))
 
-            Text(vm.comment.isEmpty ? "备注（可选）" : vm.comment)
+            TextField("备注（可选）", text: $vm.comment)
                 .font(.system(size: 14))
-                .foregroundColor(vm.comment.isEmpty ? Color(.placeholderText) : .primary)
-                .lineLimit(2)
+                .focused($noteFieldFocused)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            // 跟金额行对称：备注有内容时给一键清空
+            // 备注有内容时给一键清空
             if !vm.comment.isEmpty {
                 Button {
                     vm.comment = ""
-                    suppressNoteSheetTap = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        suppressNoteSheetTap = false
-                    }
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 18))
@@ -1247,29 +1236,11 @@ struct TransactionEditView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("清空备注")
             }
-
-            Button {
-                showNoteSheet = true
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 15))
-                    .foregroundColor(Theme.brand)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Theme.brand.opacity(0.12)))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("编辑备注")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 14)
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        // 整行可点：点空白处/图标也能进备注面板
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .onTapGesture {
-            guard !suppressNoteSheetTap else { return }
-            showNoteSheet = true
-        }
     }
 
     private var accountChipLabel: String {
@@ -1999,84 +1970,6 @@ private struct TransactionDateSheet: View {
         f.dateFormat = "M月d日 EEE HH:mm"
         return f
     }()
-}
-
-// MARK: - 备注编辑面板
-
-/// 备注独立编辑面板：多行输入、自动聚焦、「完成」回写。
-/// 放在独立 sheet 里而不是主编辑页内联输入：内联输入会弹系统键盘、把自绘数字键盘顶掉，
-/// 内容不到一屏时页面中段会出现一大片空白，观感像页面错位。
-private struct TransactionNoteSheet: View {
-    @Binding var comment: String
-    @Environment(\.dismiss) private var dismiss
-    /// 草稿：点「完成」才回写，取消不影响原值
-    @State private var draft: String
-    @FocusState private var focused: Bool
-
-    init(comment: Binding<String>) {
-        _comment = comment
-        _draft = State(initialValue: comment.wrappedValue)
-    }
-
-    var body: some View {
-        NavigationView {
-            VStack(spacing: 12) {
-                ZStack(alignment: .topLeading) {
-                    TextEditor(text: $draft)
-                        .focused($focused)
-                        .font(.system(size: 15))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 200)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-
-                    // 占位提示放在 TextEditor 之上（TextEditor 自带背景会盖住底层文字）
-                    if draft.isEmpty {
-                        Text("备注（可选）")
-                            .font(.system(size: 15))
-                            .foregroundColor(Color(.placeholderText))
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 14)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .background(Color(.secondarySystemGroupedBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-                Text("备注会随这笔交易一起保存")
-                    .font(.system(size: 12))
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Spacer(minLength: 0)
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle("备注")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") {
-                        comment = draft
-                        dismiss()
-                    }
-                    .font(.system(size: 16, weight: .semibold))
-                }
-            }
-        }
-        // iOS 15：sheet 内 NavigationView 压成 stack
-        .navigationViewStyle(.stack)
-        .onAppear {
-            // 等 sheet 转场结束再聚焦，避免键盘与转场动画抢时序
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                focused = true
-            }
-        }
-    }
 }
 
 // MARK: - 地理位置（CoreLocation 获取）

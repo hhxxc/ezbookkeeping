@@ -2763,9 +2763,6 @@ struct TransactionRow: View {
                         Text(dateText)
                     }
                     Text(lookup.accountName(tx.sourceAccountId))
-                    if let comment = tx.comment, !comment.isEmpty {
-                        Text("· \(comment)").lineLimit(1)
-                    }
                     if let installment = tx.installmentLabel {
                         Text("分期 \(installment)")
                             .font(.footnote)
@@ -2775,6 +2772,15 @@ struct TransactionRow: View {
                 }
                 .font(.footnote)
                 .foregroundColor(.secondary)
+                // 备注单独一行，不再和账户名/日期挤同一行：
+                // 长备注此前被 lineLimit(1) 截断、账户名也被挤压，列表信息看不全
+                if let comment = tx.comment, !comment.isEmpty {
+                    Text(comment)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
             Text(amountText)
