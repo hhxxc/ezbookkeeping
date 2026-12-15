@@ -57,10 +57,12 @@ permissions:
 
 jobs:
   build:
-    # 用 macOS 13（Intel x64）而非 macos-latest：macos-latest 与 macos-14 均已指向 arm64 公共 runner，
-    # 高负载时排队超 15 分钟被系统取消，且 macos-14-arm64 配置报 "not supported"。macos-13 是纯 Intel x64，
-    # xcodebuild -sdk iphoneos 交叉编译 arm64 IPA 完全正常，队列也稳定。
-    runs-on: macos-13
+    # ⚠️ 用 macos-latest（2026-12-15 实测结论）：
+    # - macos-14 → 被解析为 macos-14-arm64-us-default，报 "is not supported" 立即失败
+    # - macos-13 → 公共 x64 runner 已弃用，排队 2h53m 排不到
+    # - macos-latest → 可用；唯一问题是高负载时排队超 15 分钟会被系统自动取消，
+    #   遇到就 rerun（避开美西白天高峰，中国时间夜间/清晨最空）。
+    runs-on: macos-latest
     env:
       FLAVOR: ${{ github.event.inputs.flavor || 'dev' }}
     steps:
