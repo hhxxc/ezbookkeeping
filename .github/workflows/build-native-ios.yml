@@ -57,7 +57,10 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # 用 macOS 14（Intel x64）而非 macos-latest：macos-latest 现已指向 macOS 15 arm64 公共 runner，
+    # 高负载时排队超 15 分钟被系统自动取消（2026-12-15 实测连续 4 次排不到），x64 队列稳定得多。
+    # xcodebuild -sdk iphoneos 交叉编译 arm64 IPA 在 x64 runner 上完全正常。
+    runs-on: macos-14
     env:
       FLAVOR: ${{ github.event.inputs.flavor || 'dev' }}
     steps:
