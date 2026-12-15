@@ -186,6 +186,11 @@ $DOCKER rm -f "$CONTAINER_NAME" >/dev/null 2>&1
 mkdir -p "${DATA_DIR}/storage"
 chown -R 1000:1000 "${DATA_DIR}/storage" 2>/dev/null || true
 
+# 确保日志目录存在（容器以 user 1000 运行）——操作日志持久化到 NAS，
+# 容器重建不丢失，便于后期修缮复查
+mkdir -p "${DATA_DIR}/log"
+chown -R 1000:1000 "${DATA_DIR}/log" 2>/dev/null || true
+
 echo "==> 启动新容器"
 
 $DOCKER run -d \
@@ -206,9 +211,13 @@ $DOCKER run -d \
     -e EBK_WOL_MAC_ADDRESS="$WOL_MAC" \
     -e EBK_WOL_TARGET_ADDRESS="$WOL_TARGET_IP" \
     -e EBK_WOL_PORT="$WOL_PORT" \
+    -e EBK_LOG_MODE="console file" \
+    -e EBK_LOG_LOG_PATH="log/ezbookkeeping.log" \
+    -e EBK_LOG_LOG_FILE_MAX_DAYS="90" \
     -e EBKCFP_LLM_IMAGE_RECOGNITION_OPENAI_COMPATIBLE_API_KEY="$KEY_FILE" \
     -v "${DATA_DIR}:/ezbookkeeping/data" \
     -v "${DATA_DIR}/storage:/ezbookkeeping/storage" \
+    -v "${DATA_DIR}/log:/ezbookkeeping/log" \
     -v "${KEY_FILE}:${KEY_FILE}:ro" \
     --health-cmd "wget -q -O /dev/null http://127.0.0.1:${CONTAINER_PORT}/healthz.json || exit 1" \
     --health-interval 30s \
