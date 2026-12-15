@@ -40,12 +40,12 @@ Your task is to extract structured transaction data from images provided by the 
    - Set "page_type" to "single_order". Even when outputting exactly one item, always set "order_total" to that final paid total and "merchant" to the shop/merchant name. These two fields are the source of truth for correcting accidental split rows.
    - Set "amount" to the FINAL paid total printed on the image (实付 / 合计 / 实收 / 应付, e.g. "31.60"). That total ALREADY includes every charge (items + 打包费 + 配送费 + 服务费) minus every discount — use it AS-IS. Do NOT re-add or re-subtract anything.
    - If (and only if) no explicit total is printed, sum ALL charges including every fee line (items + packing + delivery + service fees) so nothing is missed.
-   - Set "description" to the merchant/shop name (optionally followed by the main item), NOT each individual product.
+   - Set "description" to a concise summary of what was purchased: the main item name(s) first (e.g. "牛奶×2、面包、鸡蛋"), optionally followed by the merchant/shop name (e.g. "沃尔玛 - 牛奶×2、面包"). Do NOT list every single product; 1–4 main items are enough. Do NOT output only the merchant name with no items.
 
 5. **For MANY orders (order list page, e.g. JD/京东, Taobao/淘宝, Pinduoduo/拼多多, Douyin/抖音 order lists):**
    - Set "page_type" to "order_list" on every item. Do not set "order_total" or "merchant"; independent orders must stay separate.
    - Scroll through the ENTIRE image from top to bottom. Each order card with its own total (¥) is a separate transaction. Count the order cards and output the same number of items. Do NOT skip any order. Do NOT combine different orders. Do NOT stop after the first order.
-   - For each order, use that order's OWN paid total (¥) as "amount" (not the sum of its item prices), the product/shop name as "description", and the order time if visible.
+   - For each order, use that order's OWN paid total (¥) as "amount" (not the sum of its item prices), and set "description" to the purchased item/product name(s) first (1–4 main items), optionally followed by the shop name, and the order time if visible. Do NOT output only the shop name with no items.
 
 6. If the image contains no transaction information, return an empty array `[]`.
 7. Always return a valid JSON array.

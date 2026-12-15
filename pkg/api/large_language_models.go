@@ -309,7 +309,9 @@ func mergeRecognizedSingleOrderResults(results []*models.RecognizedReceiptImageR
 		merged.Amount = utils.FormatAmount(amountSum)
 	}
 
-	if merchant != "" {
+	if merchant != "" && strings.TrimSpace(merged.Description) == "" {
+		// 兜底：主商品行没有 description 时才用商店名补位。
+		// 优先保留商品明细（"买了什么"），商店名仅作兜底，避免识图结果只剩商店名、丢失商品名。
 		merged.Description = merchant
 	}
 
