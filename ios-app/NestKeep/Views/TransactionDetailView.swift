@@ -10,9 +10,6 @@ struct TransactionDetailView: View {
     var onChanged: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
-    @State private var showEdit = false
-    @State private var showDuplicate = false
-    @State private var didEdit = false
     /// 退款 / 报销标记执行中
     @State private var quickBusy = false
     @State private var quickError: String?
@@ -133,20 +130,6 @@ struct TransactionDetailView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { dismiss() }
                 }
-            }
-            // 编辑保存成功 → 关闭详情，由父级 sheet 的 onDismiss 统一刷新
-            // （此前 onChanged + 父级 onDismiss 会各刷一轮，重复请求）
-            .sheet(isPresented: $showEdit, onDismiss: {
-                if didEdit {
-                    didEdit = false
-                    dismiss()
-                }
-            }) {
-                TransactionEditView(transaction: transaction, mode: .edit, onSaved: { didEdit = true })
-            }
-            // 复制保存 → onChanged 通知上级刷新（详情不关闭，onDismiss 是取消/完成也会触发的空刷新，去掉）
-            .sheet(isPresented: $showDuplicate) {
-                TransactionEditView(transaction: transaction, mode: .duplicate, onSaved: { onChanged?() })
             }
             // 退款确认：生成一笔关联的退款收入
             .confirmationDialog("为这笔支出记一笔退款？", isPresented: $showRefundConfirm, titleVisibility: .visible) {
@@ -333,14 +316,26 @@ struct TransactionDetailView: View {
     private var actionBar: some View {
         VStack(spacing: 12) {
             HStack(spacing: 12) {
-                actionButton("复制为新交易", icon: "doc.on.doc", primary: false,
-                             disabled: transaction.transactionType == .modifyBalance) {
-                    showDuplicate = true
-                }
-                actionButton("编辑", icon: "pencil", primary: true,
-                             disabled: !(transaction.editable ?? true)) {
-                    showEdit = true
-                }
+                // 复制 / 编辑：在当前 NavigationView 栈内 push（原先各弹一张新 sheet 叠在详情卡片上）；
+                // 编辑页自带顶栏，push 目标隐藏系统导航栏
+                editLink(title: "复制为新交易", icon: "doc.on.doc", primary: false,
+                         disabled: transaction.transactionType == .modifyBalance,
+                         destination: TransactionEditView(
+                            transaction: transaction, mode: .duplicate,
+                            onSaved: { onChanged?() }, pushed: true
+                         ))
+                editLink(title: "编辑", icon: "pencil", primary: true,
+                         disabled: !(transaction.editable ?? true),
+                         destination: TransactionEditView(
+                            transaction: transaction, mode: .edit,
+                            onSaved: {
+                                // 保存/删除成功：编辑页自己会 pop 回详情；等返回动画结束再关详情，
+                                // 回到列表由父级 sheet 的 onDismiss 统一刷新
+                                // （避免 pop 与关 sheet 两个转场同时进行）
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { dismiss() }
+                            },
+                            pushed: true
+                         ))
             }
             // 支出类快捷操作：退款（生成关联的退款收入）/ 报销标记（标签承载）
             if transaction.transactionType == .expense {
@@ -376,26 +371,40 @@ struct TransactionDetailView: View {
         }
     }
 
+    /// 栈内推送的编辑/复制入口（隐藏系统导航栏，用编辑页自带顶栏的返回键）
+    private func editLink(title: String, icon: String, primary: Bool, disabled: Bool,
+                          destination: TransactionEditView) -> some View {
+        NavigationLink(destination: destination.navigationBarHidden(true)) {
+            actionLabel(title, icon: icon, primary: primary, disabled: disabled)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
     private func actionButton(_ title: String, icon: String, primary: Bool,
                               disabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold))
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 46)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(primary ? AnyShapeStyle(Theme.aiGradient)
-                                  : AnyShapeStyle(Theme.brand.opacity(0.12)))
-            )
-            .foregroundColor(primary ? .white : Theme.brand)
-            .opacity(disabled ? 0.4 : 1)
+            actionLabel(title, icon: icon, primary: primary, disabled: disabled)
         }
         .disabled(disabled)
+    }
+
+    private func actionLabel(_ title: String, icon: String, primary: Bool, disabled: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 46)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(primary ? AnyShapeStyle(Theme.aiGradient)
+                              : AnyShapeStyle(Theme.brand.opacity(0.12)))
+        )
+        .foregroundColor(primary ? .white : Theme.brand)
+        .opacity(disabled ? 0.4 : 1)
     }
 
     // MARK: - 复用样式

@@ -561,10 +561,14 @@ struct TransactionEditView: View {
     @State private var amountShakeCount: CGFloat = 0
     /// 保存成功后的回调（识图页预填编辑场景：成功后从识别结果列表移除该条）
     var onSaved: (() -> Void)? = nil
+    /// 是否以 push 方式进入（详情页在其 NavigationView 栈内推入）：
+    /// 顶栏左侧改为返回箭头；dismiss() 即 pop 回上一页
+    var pushed: Bool = false
 
-    init(transaction: Transaction?, mode: TransactionEditMode = .add, onSaved: (() -> Void)? = nil, defaultInstallment: Bool = false) {
+    init(transaction: Transaction?, mode: TransactionEditMode = .add, onSaved: (() -> Void)? = nil, defaultInstallment: Bool = false, pushed: Bool = false) {
         _vm = StateObject(wrappedValue: TransactionEditViewModel(transaction: transaction, mode: mode, defaultInstallment: defaultInstallment))
         self.onSaved = onSaved
+        self.pushed = pushed
     }
 
     /// 键盘布局：4 列 × 4 行（对齐主流记账 App 的计算器键盘）
@@ -711,17 +715,18 @@ struct TransactionEditView: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            // 关闭
+            // 关闭（push 进入时即返回上一页）
             Button {
                 dismiss()
             } label: {
-                Image(systemName: "xmark")
+                Image(systemName: pushed ? "chevron.left" : "xmark")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(HomePalette.ink)
                     .frame(width: 34, height: 34)
                     .background(Circle().fill(Color.primary.opacity(0.06)))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(pushed ? "返回" : "关闭")
 
             Spacer(minLength: 8)
 
