@@ -63,7 +63,7 @@ func TestMergeRecognizedSingleOrderResults(t *testing.T) {
 			wantMerged:      true,
 			wantCount:       1,
 			wantAmount:      "31.60",
-			wantDescription: "犀牛家猪排",
+			wantDescription: "猪排",
 			wantOrderTotal:  "31.60",
 			wantTags:        []string{"美团", "外卖"},
 		},
