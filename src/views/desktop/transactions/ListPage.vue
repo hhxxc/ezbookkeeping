@@ -509,6 +509,15 @@
                                                                 v-if="transaction.displayDayOfWeek">
                                                             {{ getWeekdayLongName(transaction.displayDayOfWeek) }}
                                                         </v-chip>
+                                                        <template v-if="getDayGroupTotalAmount(transaction)">
+                                                            <v-spacer />
+                                                            <span class="text-expense ms-2" v-if="getDayGroupTotalAmount(transaction)?.expense">
+                                                                {{ getDayGroupTotalAmount(transaction)?.expense }}
+                                                            </span>
+                                                            <span class="text-income ms-2" v-if="getDayGroupTotalAmount(transaction)?.income">
+                                                                {{ getDayGroupTotalAmount(transaction)?.income }}
+                                                            </span>
+                                                        </template>
                                                     </div>
                                                 </td>
                                             </tr>
@@ -1078,6 +1087,47 @@ const currentMonthTotalAmount = computed<TransactionListDisplayTotalAmount | nul
         return null;
     }
 });
+
+const dayGroupTotalAmounts = computed<Record<string, { income: string; expense: string }>>(() => {
+    if (!showTotalAmountInTransactionListPage.value || !queryMonthlyData.value) {
+        return {};
+    }
+
+    const transactionData = currentMonthTransactionData.value;
+
+    if (!transactionData || !transactionData.dailyTotalAmounts) {
+        return {};
+    }
+
+    const amounts: Record<string, { income: string; expense: string }> = {};
+
+    for (const day of keys(transactionData.dailyTotalAmounts)) {
+        const dailyAmount = transactionData.dailyTotalAmounts[day];
+
+        if (!dailyAmount) {
+            continue;
+        }
+
+        const income = dailyAmount.income > 0 ? getDisplayMonthTotalAmount(dailyAmount.income, defaultCurrency.value, '+', dailyAmount.incompleteIncome) : '';
+        const expense = dailyAmount.expense > 0 ? getDisplayMonthTotalAmount(dailyAmount.expense, defaultCurrency.value, '-', dailyAmount.incompleteExpense) : '';
+
+        if (income || expense) {
+            amounts[`${transactionData.yearDashMonth}-${day.padStart(2, '0')}`] = { income, expense };
+        }
+    }
+
+    return amounts;
+});
+
+function getDayGroupTotalAmount(transaction: Transaction): { income: string; expense: string } | null {
+    const dayKey = transaction.gregorianCalendarYearDashMonthDashDay;
+
+    if (!dayKey) {
+        return null;
+    }
+
+    return dayGroupTotalAmounts.value[dayKey] ?? null;
+}
 
 function getCategoryListItemCheckedClass(category: TransactionCategory, queryCategoryIds: Record<string, boolean>): Record<string, boolean> {
     if (queryCategoryIds && queryCategoryIds[category.id]) {
