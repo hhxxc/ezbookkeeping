@@ -39,6 +39,7 @@ Your task is to extract structured transaction data from the text provided by th
 11. Payment/shopping platform channel: if the text mentions a shopping or payment platform (e.g. 拼多多/淘宝/天猫/京东/抖音商城/美团/饿了么/唯品会/闲鱼/盒马/山姆), output the platform name as one of the "tags" (first tag is preferred), EVEN IF it is not in the Tags list. The platform is where the purchase happened; the actual payment account (微信/支付宝/银行卡) still maps to "account". Do not use the platform name as "account".
 12. The "description" should be a brief summary of what the transaction was for, cleaned from the original text.
 13. Speech-recognition artifacts: if a currency symbol or separator appears INSIDE a number (e.g. "666￥0", "66 06", "6,6O6"), the transcription is corrupted and the intended amount is unknowable — do NOT guess or rearrange it; omit the "amount" field. A normal thousand separator ("6,606") is valid and means 6606.
+14. Special mapping for category selection: if the transaction is about babies/children or parenting — 婴儿/宝宝/baby/infant/diapers/formula/母婴/奶粉/纸尿裤/儿童用品/玩具/童装/早教/幼儿园/托班/儿童乐园/母婴店/月嫂 — OR it is pediatric or child-related (儿科医院/儿童医院/儿科/儿保/妇幼保健院/儿童诊所/儿科门诊/儿童疫苗/儿童体检/儿童牙科/儿童配镜), select the most appropriate parenting/childcare expense category (e.g. 育儿, 育儿花销, etc.) instead of the general medical/healthcare or any other category. If your options list contains multiple parenting categories, pick the most general one.
 
 ## Options
 ### Expense categories:
