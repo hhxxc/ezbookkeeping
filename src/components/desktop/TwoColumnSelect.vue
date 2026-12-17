@@ -250,6 +250,12 @@ function onMenuStateChanged(state: boolean): void {
                 scrollToSelectedItem(dropdownMenu.value.parentElement, '.primary-list-container', '.primary-list-container', '.primary-list-item-selected');
                 scrollToSelectedItem(dropdownMenu.value.parentElement, '.secondary-list-container', '.secondary-list-container', '.secondary-list-item-selected');
             }
+
+            // 打开菜单即聚焦筛选框，用户可直接打字输入分类/账户名搜索
+            if (props.enableFilter && filterInput.value) {
+                setChildInputFocus(filterInput.value.$el, 'input');
+                updateMenuPosition();
+            }
         });
     }
 }

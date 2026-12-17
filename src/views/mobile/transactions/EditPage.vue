@@ -29,24 +29,46 @@
             </div>
 
             <div class="quick-edit-body" :class="{ 'disabled': loading || submitting }">
+                <div class="quick-edit-category-search">
+                    <f7-icon class="quick-edit-category-search-icon" f7="magnifyingglass"></f7-icon>
+                    <input type="text" class="quick-edit-category-search-input" autocapitalize="off" autocomplete="off" autocorrect="off"
+                           enterkeyhint="search"
+                           :placeholder="tt('Find category')"
+                           v-model="categorySearchContent"
+                           @keydown.enter.prevent="selectFirstSearchedCategory" />
+                    <f7-link class="quick-edit-category-search-clear" icon-f7="xmark_circle_fill" @click="categorySearchContent = ''" v-if="categorySearchContent"></f7-link>
+                </div>
                 <div class="quick-edit-category-area">
-                    <div class="quick-edit-category-grid">
-                        <div class="quick-edit-category-item" :key="category.id"
-                             v-for="category in visibleCurrentTypeCategories"
-                             @click="selectPrimaryCategory(category)">
-                            <div class="quick-edit-category-icon" :class="{ 'active': category.id === selectedPrimaryCategoryId }"
-                                 :style="getCategoryCircleStyle(category)">
-                                <item-icon icon-type="category" :icon-id="category.icon" size="22px"
-                                           :color="category.id === selectedPrimaryCategoryId ? 'FFFFFF' : undefined"></item-icon>
+                    <template v-if="!categorySearchContent">
+                        <div class="quick-edit-category-grid">
+                            <div class="quick-edit-category-item" :key="category.id"
+                                 v-for="category in visibleCurrentTypeCategories"
+                                 @click="selectPrimaryCategory(category)">
+                                <div class="quick-edit-category-icon" :class="{ 'active': category.id === selectedPrimaryCategoryId }"
+                                     :style="getCategoryCircleStyle(category)">
+                                    <item-icon icon-type="category" :icon-id="category.icon" size="22px"
+                                               :color="category.id === selectedPrimaryCategoryId ? 'FFFFFF' : undefined"></item-icon>
+                                </div>
+                                <div class="quick-edit-category-name" :class="{ 'active': category.id === selectedPrimaryCategoryId }">{{ category.name }}</div>
                             </div>
-                            <div class="quick-edit-category-name" :class="{ 'active': category.id === selectedPrimaryCategoryId }">{{ category.name }}</div>
                         </div>
-                    </div>
-                    <div class="quick-edit-subcategory-bar" v-if="visibleSubCategoriesOfSelected.length">
-                        <f7-chip class="quick-edit-subcategory-chip" :key="subCategory.id"
-                                 :class="{ 'active': subCategory.id === transaction.categoryId }"
-                                 v-for="subCategory in visibleSubCategoriesOfSelected"
-                                 @click="selectSubCategory(subCategory)">{{ subCategory.name }}</f7-chip>
+                        <div class="quick-edit-subcategory-bar" v-if="visibleSubCategoriesOfSelected.length">
+                            <f7-chip class="quick-edit-subcategory-chip" :key="subCategory.id"
+                                     :class="{ 'active': subCategory.id === transaction.categoryId }"
+                                     v-for="subCategory in visibleSubCategoriesOfSelected"
+                                     @click="selectSubCategory(subCategory)">{{ subCategory.name }}</f7-chip>
+                        </div>
+                    </template>
+                    <div class="quick-edit-category-search-results" v-else>
+                        <div class="quick-edit-category-search-empty" v-if="!filteredSearchCategories.length">{{ tt('No available category') }}</div>
+                        <div class="quick-edit-category-search-item" :key="item.id" v-for="item in filteredSearchCategories"
+                             @click="selectSearchedCategory(item)">
+                            <div class="quick-edit-category-search-item-icon" :style="getSearchCategoryIconStyle(item)">
+                                <item-icon icon-type="category" :icon-id="item.icon" size="18px" color="FFFFFF"></item-icon>
+                            </div>
+                            <span class="quick-edit-category-search-item-name">{{ item.name }}</span>
+                            <span class="quick-edit-category-search-item-path" v-if="item.primaryName">{{ item.primaryName }}</span>
+                        </div>
                     </div>
                     <div class="quick-edit-pictures" v-if="transaction.pictures && transaction.pictures.length > 0">
                         <!-- 原生横向滚动（CSS scroll-snap）替代 swiper：只为图片横滑引入 180KB 的
@@ -874,6 +896,54 @@ const shouldClearAmountOnFocus = ref<boolean>(false);
 const activeAmountField = ref<'source' | 'destination'>('source');
 const sourceAmountKeypadValue = ref<string>('');
 const destinationAmountKeypadValue = ref<string>('');
+const categorySearchContent = ref<string>('');
+
+interface QuickCategorySearchItem {
+    id: string;
+    name: string;
+    primaryName: string;
+    icon: string;
+    color: string;
+}
+
+const filteredSearchCategories = computed<QuickCategorySearchItem[]>(() => {
+    const keyword = categorySearchContent.value.trim().toLowerCase();
+
+    if (!keyword) {
+        return [];
+    }
+
+    const items: QuickCategorySearchItem[] = [];
+
+    for (const primary of visibleCurrentTypeCategories.value) {
+        const primaryMatched = primary.name.toLowerCase().indexOf(keyword) >= 0;
+        const visibleSubCategories = (primary.subCategories ?? []).filter(subCategory => !subCategory.hidden);
+
+        if (visibleSubCategories.length) {
+            for (const subCategory of visibleSubCategories) {
+                if (primaryMatched || subCategory.name.toLowerCase().indexOf(keyword) >= 0) {
+                    items.push({
+                        id: subCategory.id,
+                        name: subCategory.name,
+                        primaryName: primary.name,
+                        icon: subCategory.icon,
+                        color: subCategory.color
+                    });
+                }
+            }
+        } else if (primaryMatched) {
+            items.push({
+                id: primary.id,
+                name: primary.name,
+                primaryName: '',
+                icon: primary.icon,
+                color: primary.color
+            });
+        }
+    }
+
+    return items;
+});
 
 const quickSaveButtonStyleType = computed<number>(() => settingsStore.appSettings.quickSaveButtonStyleInMobileTransactionListPage);
 const quickSaveButtonFloatingPosition = computed<string>(() => {
@@ -1396,6 +1466,7 @@ function save(afterAction: AfterSaveAction): void {
                 submitting.value = false;
                 submitted.value = true;
                 hideLoading();
+                categorySearchContent.value = '';
 
                 if (mode.value === TransactionEditPageMode.Add && query['noTransactionDraft'] !== 'true' && !addByTemplateId.value && !duplicateFromId.value) {
                     transactionsStore.clearTransactionDraft();
@@ -1634,6 +1705,7 @@ function switchTransactionType(type: TransactionType): void {
 
     transaction.value.type = type;
     activeAmountField.value = 'source';
+    categorySearchContent.value = '';
 }
 
 function selectPrimaryCategory(category: TransactionCategory): void {
@@ -1648,6 +1720,32 @@ function selectPrimaryCategory(category: TransactionCategory): void {
 
 function selectSubCategory(subCategory: TransactionCategory): void {
     transaction.value.setCategoryId(subCategory.id);
+}
+
+function selectSearchedCategory(item: QuickCategorySearchItem): void {
+    transaction.value.setCategoryId(item.id);
+    categorySearchContent.value = '';
+}
+
+function selectFirstSearchedCategory(): void {
+    if (!categorySearchContent.value.trim()) {
+        return;
+    }
+
+    const firstItem = filteredSearchCategories.value[0];
+
+    if (firstItem) {
+        selectSearchedCategory(firstItem);
+    }
+}
+
+function getSearchCategoryIconStyle(item: QuickCategorySearchItem): Record<string, string> {
+    const color = item.color && item.color !== DEFAULT_CATEGORY_COLOR ? `#${item.color}` : 'var(--f7-theme-color)';
+
+    return {
+        'background-color': color,
+        'border-color': color
+    };
 }
 
 function getCategoryCircleStyle(category: TransactionCategory): Record<string, string> {
@@ -2187,6 +2285,112 @@ init();
     min-height: 0;
     overflow-y: auto;
     padding: 12px 10px 4px;
+}
+
+.quick-edit-category-search {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 6px;
+    height: 38px;
+    margin: 10px 10px 0;
+    padding: 0 10px;
+    border-radius: 10px;
+    background: rgba(var(--f7-color-black-rgb), 0.05);
+}
+
+.dark .quick-edit-category-search {
+    background: rgba(var(--f7-color-white-rgb), 0.08);
+}
+
+.quick-edit-category-search-icon {
+    font-size: 18px;
+    color: var(--ebk-secondary-text-color);
+}
+
+.quick-edit-category-search-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    font-size: 16px;
+    color: var(--f7-color-black);
+}
+
+.dark .quick-edit-category-search-input {
+    color: var(--f7-color-white);
+}
+
+.quick-edit-category-search-input::placeholder {
+    color: var(--ebk-secondary-text-color);
+    opacity: 0.7;
+}
+
+.quick-edit-category-search-clear {
+    font-size: 20px;
+    color: var(--ebk-secondary-text-color);
+}
+
+.quick-edit-category-search-results {
+    display: flex;
+    flex-direction: column;
+}
+
+.quick-edit-category-search-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 4px;
+    border-radius: 10px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.quick-edit-category-search-item:active {
+    background: rgba(var(--f7-color-black-rgb), 0.05);
+}
+
+.dark .quick-edit-category-search-item:active {
+    background: rgba(var(--f7-color-white-rgb), 0.10);
+}
+
+.quick-edit-category-search-item-icon {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border: 1px solid transparent;
+    border-radius: 50%;
+    box-sizing: border-box;
+}
+
+.quick-edit-category-search-item-name {
+    overflow: hidden;
+    font-size: 15px;
+    color: var(--f7-color-black);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.dark .quick-edit-category-search-item-name {
+    color: var(--f7-color-white);
+}
+
+.quick-edit-category-search-item-path {
+    flex-shrink: 0;
+    margin-inline-start: auto;
+    font-size: 12px;
+    color: var(--ebk-secondary-text-color);
+}
+
+.quick-edit-category-search-empty {
+    padding: 18px 4px;
+    font-size: 14px;
+    color: var(--ebk-secondary-text-color);
+    text-align: center;
 }
 
 .quick-edit-category-grid {
