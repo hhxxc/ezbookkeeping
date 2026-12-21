@@ -1874,6 +1874,11 @@ init(props);
     height: 40px !important;
 }
 
+/* 描述列不限制最大宽度会把表格撑出横向滚动条，导致日期行的每日合计被推到屏幕外 */
+.transaction-table .transaction-table-column-description {
+    max-width: 0;
+}
+
 .transaction-table .transaction-table-column-time {
     min-width: 110px;
 }
