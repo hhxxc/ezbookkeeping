@@ -141,6 +141,14 @@ final class TransactionEditViewModel: ObservableObject {
     /// 余额调整的账户只能改余额，不需要分类
     var needsCategory: Bool { type != .modifyBalance && type != .transfer }
 
+    /// 编辑已有收支交易：仅允许 支出 ↔ 收入 互改类型
+    var isEditingIncomeOrExpense: Bool {
+        mode == .edit && (pending?.transactionType == .income || pending?.transactionType == .expense)
+    }
+
+    /// 新增/复制可自由选类型；编辑模式仅收支交易可互改类型（转账/余额调整类型不可改）
+    var typeEditable: Bool { mode != .edit || isEditingIncomeOrExpense }
+
     func load() async {
         isLoading = true
         error = nil
@@ -213,10 +221,14 @@ final class TransactionEditViewModel: ObservableObject {
         let wantType = type == .income
             ? TransactionCategoryType.income.rawValue
             : TransactionCategoryType.expense.rawValue
-        // 对齐 Web 端口径：默认选中第一个可见的**叶子**分类（大类有子分类时选其第一个子分类）
-        guard let first = categories.first(where: { $0.type == wantType && $0.hidden != true }) else { return "" }
-        let subs = (first.subCategories ?? []).filter { $0.hidden != true }
-        return subs.first?.id ?? first.id
+        // 对齐 Web 端口径：默认选中第一个可见的**叶子**分类。
+        // 后端不允许直接挂大类（parentId=0 会被拒），所以跳过没有可见子分类的大类
+        for primary in categories where primary.type == wantType && primary.hidden != true {
+            if let sub = (primary.subCategories ?? []).first(where: { $0.hidden != true }) {
+                return sub.id
+            }
+        }
+        return ""
     }
 
     /// 切换类型时同步修正默认分类：分类类型与新交易类型不匹配则重置
@@ -247,6 +259,17 @@ final class TransactionEditViewModel: ObservableObject {
             error = "请选择目标账户"
             validationFailureCount += 1
             return
+        }
+        if needsCategory {
+            // 兜底：当前分类与交易类型不匹配（如切换类型后默认分类未及重选）时自动切回当前类型的默认叶子分类
+            let wantType = type == .income
+                ? TransactionCategoryType.income.rawValue
+                : TransactionCategoryType.expense.rawValue
+            let current = categories.first(where: { $0.id == categoryId })
+                ?? categories.flatMap { $0.subCategories ?? [] }.first(where: { $0.id == categoryId })
+            if current?.type != wantType {
+                categoryId = defaultCategoryId()
+            }
         }
         if needsCategory && categoryId.isEmpty {
             error = "请选择分类"
@@ -308,6 +331,7 @@ final class TransactionEditViewModel: ObservableObject {
                 // 编辑已有交易：走 modify.json
                 let req = TransactionModifyRequest(
                     id: id,
+                    type: type.rawValue,
                     categoryId: needsCategory ? categoryId : "0",
                     time: Int64(date.timeIntervalSince1970),
                     utcOffset: utcOffset,
@@ -734,16 +758,20 @@ struct TransactionEditView: View {
             Picker("", selection: $vm.type) {
                 Text("支出").tag(TransactionType.expense)
                 Text("收入").tag(TransactionType.income)
-                Text("转账").tag(TransactionType.transfer)
-                // 处于余额调整模式时补上这一段，保证分段控件始终有选中态
-                // （selection 不在选项里时选中项会丢失），点其余三段即可退出
-                if vm.type == .modifyBalance {
-                    Text("余额调整").tag(TransactionType.modifyBalance)
+                // 编辑已有收支交易时只保留 支出/收入 两段（后端仅支持这两种互改）
+                if !vm.isEditingIncomeOrExpense {
+                    Text("转账").tag(TransactionType.transfer)
+                    // 处于余额调整模式时补上这一段，保证分段控件始终有选中态
+                    // （selection 不在选项里时选中项会丢失），点其余三段即可退出
+                    if vm.type == .modifyBalance {
+                        Text("余额调整").tag(TransactionType.modifyBalance)
+                    }
                 }
             }
             .pickerStyle(.segmented)
             .frame(maxWidth: 260)
             .onChange(of: vm.type) { _ in vm.typeChanged() }
+            .disabled(!vm.typeEditable)
 
             Spacer(minLength: 8)
 
@@ -1692,17 +1720,19 @@ private struct TransactionMoreSheet: View {
                             }
                         }
 
-                        SheetCard(title: "交易类型") {
-                            Button {
-                                vm.type = vm.type == .modifyBalance ? .expense : .modifyBalance
-                                dismiss()
-                            } label: {
-                                SheetCardRow(
-                                    title: vm.type == .modifyBalance ? "余额调整（已开启）" : "余额调整",
-                                    isActive: vm.type == .modifyBalance
-                                )
+                        if vm.mode != .edit {
+                            SheetCard(title: "交易类型") {
+                                Button {
+                                    vm.type = vm.type == .modifyBalance ? .expense : .modifyBalance
+                                    dismiss()
+                                } label: {
+                                    SheetCardRow(
+                                        title: vm.type == .modifyBalance ? "余额调整（已开启）" : "余额调整",
+                                        isActive: vm.type == .modifyBalance
+                                    )
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
 
                         // 仅编辑模式：删除入口（原来要退出编辑页另找）

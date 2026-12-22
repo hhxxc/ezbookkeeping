@@ -87,6 +87,8 @@ struct TransactionDeleteRequest: Codable {
 /// `destinationAccountId` 允许 "0"（非转账），`tagIds` 是字符串数组。
 struct TransactionModifyRequest: Codable {
     let id: String
+    /// 目标交易类型（支出↔收入互改时由服务端据此更新类型；转账/余额调整不可改类型）
+    let type: Int
     let categoryId: String
     let time: Int64
     let utcOffset: Int

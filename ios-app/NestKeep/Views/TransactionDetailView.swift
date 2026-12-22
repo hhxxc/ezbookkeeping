@@ -563,6 +563,7 @@ enum TransactionQuickActions {
         let isTransfer = tx.transactionType == .transfer
         let req = TransactionModifyRequest(
             id: tx.id,
+            type: tx.transactionType.rawValue,
             categoryId: needsCategory ? (tx.categoryId ?? "0") : "0",
             time: tx.time,
             utcOffset: tx.utcOffset ?? (TimeZone.current.secondsFromGMT(for: tx.date) / 60),
