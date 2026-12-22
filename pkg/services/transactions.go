@@ -971,7 +971,17 @@ func (s *TransactionService) ModifyTransaction(c core.Context, transaction *mode
 			return errs.ErrTransactionNotFound
 		}
 
-		transaction.Type = oldTransaction.Type
+		if transaction.Type == 0 {
+			transaction.Type = oldTransaction.Type
+		}
+
+		// 仅支持 支出 ↔ 收入 互改类型（转账/余额调整不可改类型）
+		if transaction.Type != oldTransaction.Type {
+			if (oldTransaction.Type != models.TRANSACTION_DB_TYPE_INCOME && oldTransaction.Type != models.TRANSACTION_DB_TYPE_EXPENSE) ||
+				(transaction.Type != models.TRANSACTION_DB_TYPE_INCOME && transaction.Type != models.TRANSACTION_DB_TYPE_EXPENSE) {
+				return errs.ErrTransactionTypeInvalid
+			}
+		}
 
 		if transaction.Type == models.TRANSACTION_DB_TYPE_TRANSFER_OUT {
 			transaction.RelatedId = oldTransaction.RelatedId
@@ -1022,7 +1032,7 @@ func (s *TransactionService) ModifyTransaction(c core.Context, transaction *mode
 		}
 
 		// Append modified columns and verify
-		if transaction.CategoryId != oldTransaction.CategoryId {
+		if transaction.CategoryId != oldTransaction.CategoryId || transaction.Type != oldTransaction.Type {
 			// Get and verify category
 			err = s.isCategoryValid(sess, transaction)
 
@@ -1030,7 +1040,13 @@ func (s *TransactionService) ModifyTransaction(c core.Context, transaction *mode
 				return err
 			}
 
-			updateCols = append(updateCols, "category_id")
+			if transaction.CategoryId != oldTransaction.CategoryId {
+				updateCols = append(updateCols, "category_id")
+			}
+
+			if transaction.Type != oldTransaction.Type {
+				updateCols = append(updateCols, "type")
+			}
 		}
 
 		modifyTransactionTime := false
@@ -1256,74 +1272,58 @@ func (s *TransactionService) ModifyTransaction(c core.Context, transaction *mode
 					return errs.ErrDatabaseOperationFailed
 				}
 			}
-		} else if oldTransaction.Type == models.TRANSACTION_DB_TYPE_INCOME {
-			var oldAccountNewAmount int64 = 0
-			var newAccountNewAmount int64 = 0
+		} else if oldTransaction.Type == models.TRANSACTION_DB_TYPE_INCOME || oldTransaction.Type == models.TRANSACTION_DB_TYPE_EXPENSE {
+			// 收入/支出（含两者互改）：收入使余额增加，支出使余额减少
+			var oldBalanceDelta int64 = oldTransaction.Amount
+			if oldTransaction.Type == models.TRANSACTION_DB_TYPE_EXPENSE {
+				oldBalanceDelta = -oldTransaction.Amount
+			}
+
+			var newBalanceDelta int64 = transaction.Amount
+			if transaction.Type == models.TRANSACTION_DB_TYPE_EXPENSE {
+				newBalanceDelta = -transaction.Amount
+			}
 
 			if transaction.AccountId == oldTransaction.AccountId {
-				oldAccountNewAmount = transaction.Amount
-			} else if transaction.AccountId != oldTransaction.AccountId {
-				newAccountNewAmount = transaction.Amount
-			}
+				delta := newBalanceDelta - oldBalanceDelta
 
-			if oldAccountNewAmount != oldTransaction.Amount {
-				oldSourceAccount.UpdatedUnixTime = time.Now().Unix()
-				updatedRows, err := sess.ID(oldSourceAccount.AccountId).SetExpr("balance", fmt.Sprintf("balance-(%d)+(%d)", oldTransaction.Amount, oldAccountNewAmount)).Cols("updated_unix_time").Where("uid=? AND deleted=?", oldSourceAccount.Uid, false).Update(oldSourceAccount)
+				if delta != 0 {
+					oldSourceAccount.UpdatedUnixTime = time.Now().Unix()
+					updatedRows, err := sess.ID(oldSourceAccount.AccountId).SetExpr("balance", fmt.Sprintf("balance+(%d)", delta)).Cols("updated_unix_time").Where("uid=? AND deleted=?", oldSourceAccount.Uid, false).Update(oldSourceAccount)
 
-				if err != nil {
-					log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance, because %s", err.Error())
-					return err
-				} else if updatedRows < 1 {
-					log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance")
-					return errs.ErrDatabaseOperationFailed
+					if err != nil {
+						log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance, because %s", err.Error())
+						return err
+					} else if updatedRows < 1 {
+						log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance")
+						return errs.ErrDatabaseOperationFailed
+					}
 				}
-			}
+			} else {
+				if oldBalanceDelta != 0 {
+					oldSourceAccount.UpdatedUnixTime = time.Now().Unix()
+					updatedRows, err := sess.ID(oldSourceAccount.AccountId).SetExpr("balance", fmt.Sprintf("balance-(%d)", oldBalanceDelta)).Cols("updated_unix_time").Where("uid=? AND deleted=?", oldSourceAccount.Uid, false).Update(oldSourceAccount)
 
-			if newAccountNewAmount != 0 {
-				sourceAccount.UpdatedUnixTime = time.Now().Unix()
-				updatedRows, err := sess.ID(sourceAccount.AccountId).SetExpr("balance", fmt.Sprintf("balance+(%d)", newAccountNewAmount)).Cols("updated_unix_time").Where("uid=? AND deleted=?", sourceAccount.Uid, false).Update(sourceAccount)
-
-				if err != nil {
-					log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance, because %s", err.Error())
-					return err
-				} else if updatedRows < 1 {
-					log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance")
-					return errs.ErrDatabaseOperationFailed
+					if err != nil {
+						log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance, because %s", err.Error())
+						return err
+					} else if updatedRows < 1 {
+						log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance")
+						return errs.ErrDatabaseOperationFailed
+					}
 				}
-			}
-		} else if oldTransaction.Type == models.TRANSACTION_DB_TYPE_EXPENSE {
-			var oldAccountNewAmount int64 = 0
-			var newAccountNewAmount int64 = 0
 
-			if transaction.AccountId == oldTransaction.AccountId {
-				oldAccountNewAmount = transaction.Amount
-			} else if transaction.AccountId != oldTransaction.AccountId {
-				newAccountNewAmount = transaction.Amount
-			}
+				if newBalanceDelta != 0 {
+					sourceAccount.UpdatedUnixTime = time.Now().Unix()
+					updatedRows, err := sess.ID(sourceAccount.AccountId).SetExpr("balance", fmt.Sprintf("balance+(%d)", newBalanceDelta)).Cols("updated_unix_time").Where("uid=? AND deleted=?", sourceAccount.Uid, false).Update(sourceAccount)
 
-			if oldAccountNewAmount != oldTransaction.Amount {
-				oldSourceAccount.UpdatedUnixTime = time.Now().Unix()
-				updatedRows, err := sess.ID(oldSourceAccount.AccountId).SetExpr("balance", fmt.Sprintf("balance+(%d)-(%d)", oldTransaction.Amount, oldAccountNewAmount)).Cols("updated_unix_time").Where("uid=? AND deleted=?", oldSourceAccount.Uid, false).Update(oldSourceAccount)
-
-				if err != nil {
-					log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance, because %s", err.Error())
-					return err
-				} else if updatedRows < 1 {
-					log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance")
-					return errs.ErrDatabaseOperationFailed
-				}
-			}
-
-			if newAccountNewAmount != 0 {
-				sourceAccount.UpdatedUnixTime = time.Now().Unix()
-				updatedRows, err := sess.ID(sourceAccount.AccountId).SetExpr("balance", fmt.Sprintf("balance-(%d)", newAccountNewAmount)).Cols("updated_unix_time").Where("uid=? AND deleted=?", sourceAccount.Uid, false).Update(sourceAccount)
-
-				if err != nil {
-					log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance, because %s", err.Error())
-					return err
-				} else if updatedRows < 1 {
-					log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance")
-					return errs.ErrDatabaseOperationFailed
+					if err != nil {
+						log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance, because %s", err.Error())
+						return err
+					} else if updatedRows < 1 {
+						log.Errorf(c, "[transactions.ModifyTransaction] failed to update account balance")
+						return errs.ErrDatabaseOperationFailed
+					}
 				}
 			}
 		} else if oldTransaction.Type == models.TRANSACTION_DB_TYPE_TRANSFER_OUT {

@@ -1253,6 +1253,31 @@ func (a *TransactionsApi) TransactionModifyHandler(c *core.WebContext) (any, *er
 		return nil, errs.ErrTransactionTypeInvalid
 	}
 
+	newTransactionType := transaction.Type
+
+	if transactionModifyReq.Type != 0 {
+		if transactionModifyReq.Type < models.TRANSACTION_TYPE_MODIFY_BALANCE || transactionModifyReq.Type > models.TRANSACTION_TYPE_TRANSFER {
+			log.Warnf(c, "[transactions.TransactionModifyHandler] transaction type \"%d\" is invalid", transactionModifyReq.Type)
+			return nil, errs.ErrTransactionTypeInvalid
+		}
+
+		newTransactionType, err = transactionModifyReq.Type.ToTransactionDbType()
+
+		if err != nil {
+			log.Warnf(c, "[transactions.TransactionModifyHandler] failed to convert transaction type \"%d\", because %s", transactionModifyReq.Type, err.Error())
+			return nil, errs.ErrTransactionTypeInvalid
+		}
+
+		// 仅支持 支出 ↔ 收入 互改；转账涉及关联交易、余额调整涉及账户余额计算，均不允许改类型
+		if newTransactionType != transaction.Type {
+			if (transaction.Type != models.TRANSACTION_DB_TYPE_INCOME && transaction.Type != models.TRANSACTION_DB_TYPE_EXPENSE) ||
+				(newTransactionType != models.TRANSACTION_DB_TYPE_INCOME && newTransactionType != models.TRANSACTION_DB_TYPE_EXPENSE) {
+				log.Warnf(c, "[transactions.TransactionModifyHandler] cannot change transaction \"id:%d\" type from \"%s\" to \"%s\"", transactionModifyReq.Id, transaction.Type.String(), newTransactionType.String())
+				return nil, errs.ErrTransactionTypeInvalid
+			}
+		}
+	}
+
 	if transaction.Type == models.TRANSACTION_DB_TYPE_MODIFY_BALANCE && transactionModifyReq.CategoryId != 0 {
 		log.Warnf(c, "[transactions.TransactionModifyHandler] balance modification transaction cannot set category id")
 		return nil, errs.ErrBalanceModificationTransactionCannotSetCategory
@@ -1286,6 +1311,7 @@ func (a *TransactionsApi) TransactionModifyHandler(c *core.WebContext) (any, *er
 	newTransaction := &models.Transaction{
 		TransactionId:     transaction.TransactionId,
 		Uid:               uid,
+		Type:              newTransactionType,
 		CategoryId:        transactionModifyReq.CategoryId,
 		TransactionTime:   utils.GetMinTransactionTimeFromUnixTime(transactionModifyReq.Time),
 		TimezoneUtcOffset: transactionModifyReq.UtcOffset,
@@ -1311,6 +1337,7 @@ func (a *TransactionsApi) TransactionModifyHandler(c *core.WebContext) (any, *er
 	}
 
 	if newTransaction.CategoryId == transaction.CategoryId &&
+		newTransaction.Type == transaction.Type &&
 		utils.GetUnixTimeFromTransactionTime(newTransaction.TransactionTime) == utils.GetUnixTimeFromTransactionTime(transaction.TransactionTime) &&
 		newTransaction.TimezoneUtcOffset == transaction.TimezoneUtcOffset &&
 		newTransaction.AccountId == transaction.AccountId &&
@@ -1389,7 +1416,6 @@ func (a *TransactionsApi) TransactionModifyHandler(c *core.WebContext) (any, *er
 
 	log.Infof(c, "[transactions.TransactionModifyHandler] user \"uid:%d\" has updated transaction \"id:%d\" successfully", uid, transactionModifyReq.Id)
 
-	newTransaction.Type = transaction.Type
 	newTransactionResp := newTransaction.ToTransactionInfoResponse(tagIds, transactionEditable)
 	newTransactionResp.Pictures = a.GetTransactionPictureInfoResponseList(newPictureInfos)
 
