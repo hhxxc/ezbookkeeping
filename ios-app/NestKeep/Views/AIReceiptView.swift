@@ -621,9 +621,14 @@ struct AIReceiptView: View {
             .navigationViewStyle(.stack)
             .sheet(item: $editing, onDismiss: {
                 // 编辑页保存成功（onSaved 回调里已记下目标）→ 从结果列表移除该条
-                if let target = editRemoveTarget {
+                guard let target = editRemoveTarget else { return }
+                editRemoveTarget = nil
+                // 最后一条识别结果也保存完了：直接收起识别页回到首页列表。
+                // 原来只移除该条，会留下一张「只有预览图 + 重新选择」的空页，用户得再点一次返回
+                if vm.results.allSatisfy({ $0.id == target.id }) {
+                    closePage()
+                } else {
                     vm.remove(target)
-                    editRemoveTarget = nil
                 }
             }) { item in
                 // ✎ 修正页同样预填兜底后的分类/账户，与实际落库口径一致

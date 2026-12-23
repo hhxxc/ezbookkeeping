@@ -2161,6 +2161,12 @@ struct BillListPageView: View {
                 onApply: { vm.applyFilter($0) }
             )
         }
+        .onDisappear {
+            // 离开列表页（返回首页/统计页）时清掉筛选与搜索词：
+            // 原来只在汇总卡编程式 push（showListPage）返回时清理，走首页搜索框的
+            // NavigationLink 返回后搜索词会残留，下次再点搜索框旧金额还在输入框里
+            if vm.isFiltering { vm.clearFilter() }
+        }
     }
 
     /// 日分组头：日期 + 当日支出/收入合计（对齐 Web 的当日合计）
