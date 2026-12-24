@@ -57,12 +57,14 @@ permissions:
 
 jobs:
   build:
-    # ⚠️ 用 macos-latest（2026-12-15 实测结论）：
-    # - macos-14 → 被解析为 macos-14-arm64-us-default，报 "is not supported" 立即失败
-    # - macos-13 → 公共 x64 runner 已弃用，排队 2h53m 排不到
-    # - macos-latest → 可用；唯一问题是高负载时排队超 15 分钟会被系统自动取消，
-    #   遇到就 rerun（避开美西白天高峰，中国时间夜间/清晨最空）。
-    runs-on: macos-latest
+    # ⚠️ runner 选择记录：
+    # - 2026-12-15：macos-14 被解析为不支持的 arm64 标签；macos-13 弃用排不到；
+    #   macos-latest（arm64 M1）可用，偶发高负载排队超 15 分钟被系统取消。
+    # - 2026-12-23~24：macos-latest 连续 4 次 15 分钟排不到
+    #   （"The job was not acquired by Runner of type hosted"），arm64 池容量枯竭；
+    #   macos-15-intel（标准 x64 池，独立容量，docs 仍列为可用标准标签）可正常拿到。
+    #   构建产物是 iphoneos 设备包（与 runner 架构无关），Xcode 16 + objectVersion 56 兼容。
+    runs-on: macos-15-intel
     env:
       FLAVOR: ${{ github.event.inputs.flavor || 'dev' }}
     steps:
