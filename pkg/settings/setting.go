@@ -384,6 +384,11 @@ type Config struct {
 	// Large Language Model for Receipt Image Recognition
 	ReceiptImageRecognitionLLMConfig *LLMConfig
 
+	// Large Language Model for async AI recognition tasks (local-first, cloud fallback)
+	AIRecognitionTaskLLMConfig *LLMConfig
+	// Bark push URL (e.g. https://api.day.app/<device_key>) for recognition task completion notifications
+	AIRecognitionTaskBarkURL string
+
 	// Automatic Speech Recognition
 	ASRConfig *ASRConfig
 
@@ -568,6 +573,12 @@ func LoadConfiguration(configFilePath string) (*Config, error) {
 	}
 
 	config.ReceiptImageRecognitionLLMConfig, err = loadLLMConfiguration(cfgFile, "llm_image_recognition")
+
+	if err != nil {
+		return nil, err
+	}
+
+	config.AIRecognitionTaskLLMConfig, err = loadLLMConfiguration(cfgFile, "llm_image_recognition_task")
 
 	if err != nil {
 		return nil, err
@@ -918,6 +929,7 @@ func loadLLMGlobalConfiguration(config *Config, configFile *ini.File, sectionNam
 	config.TransactionFromAIImageRecognition = getConfigItemBoolValue(configFile, sectionName, "transaction_from_ai_image_recognition", false)
 	config.TransactionFromVoiceInput = getConfigItemBoolValue(configFile, sectionName, "transaction_from_voice_input", false)
 	config.MaxAIRecognitionPictureFileSize = getConfigItemUint32Value(configFile, sectionName, "max_ai_recognition_picture_size", defaultAIRecognitionPictureMaxSize)
+	config.AIRecognitionTaskBarkURL = strings.TrimSpace(getConfigItemStringValue(configFile, sectionName, "ai_recognition_task_bark_url"))
 
 	return nil
 }

@@ -62,6 +62,8 @@ func startWebServer(c *core.CliContext) error {
 		}
 	}
 
+	api.StartRecognitionTaskWorker()
+
 	err = requestid.InitializeRequestIdGenerator(c, config)
 
 	if err != nil {
@@ -543,6 +545,10 @@ func startWebServer(c *core.CliContext) error {
 			if config.ReceiptImageRecognitionLLMConfig != nil && config.ReceiptImageRecognitionLLMConfig.LLMProvider != "" {
 				if config.TransactionFromAIImageRecognition {
 					apiV1Route.POST("/llm/transactions/recognize_receipt_image.json", bindApi(api.LargeLanguageModels.RecognizeReceiptImageHandler))
+					apiV1Route.POST("/llm/transactions/recognition_tasks.json", bindApi(api.LargeLanguageModels.RecognitionTaskCreateHandler))
+					apiV1Route.GET("/llm/transactions/recognition_tasks/list.json", bindApi(api.LargeLanguageModels.RecognitionTaskListHandler))
+					apiV1Route.GET("/llm/transactions/recognition_tasks/get.json", bindApi(api.LargeLanguageModels.RecognitionTaskGetHandler))
+					apiV1Route.POST("/llm/transactions/recognition_tasks/delete.json", bindApi(api.LargeLanguageModels.RecognitionTaskDeleteHandler))
 					apiV1Route.POST("/llm/transactions/parse_text.json", bindApi(api.LargeLanguageModels.ParseTransactionTextHandler))
 
 					if config.TransactionFromVoiceInput && config.IsASRReady() {

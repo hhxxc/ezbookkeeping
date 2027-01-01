@@ -95,8 +95,11 @@ func (e *receiptImageRecognitionModelEntry) recordFailure(now time.Time) time.Du
 type LargeLanguageModelProviderContainer struct {
 	// the rotation counter must stay the first field so that it is always 64-bit aligned
 	receiptImageRecognitionRotation        atomic.Uint64
+	recognitionTaskRotation                atomic.Uint64
 	receiptImageRecognitionCurrentProvider provider.LargeLanguageModelProvider
+	recognitionTaskCurrentProvider         provider.LargeLanguageModelProvider
 	receiptImageRecognitionModels          []*receiptImageRecognitionModelEntry
+	recognitionTaskModels                  []*receiptImageRecognitionModelEntry
 }
 
 // Initialize a large language model provider container singleton instance
@@ -106,42 +109,10 @@ var (
 
 // InitializeLargeLanguageModelProvider initializes the current large language model provider according to the config
 func InitializeLargeLanguageModelProvider(config *settings.Config) error {
-	if config.ReceiptImageRecognitionLLMConfig == nil {
-		return nil
-	}
+	models, err := initializeReceiptImageRecognitionModels(config, config.ReceiptImageRecognitionLLMConfig)
 
-	llmConfigs := make([]*settings.LLMConfig, 0, 1+len(config.ReceiptImageRecognitionLLMConfig.FallbackModels))
-
-	if config.ReceiptImageRecognitionLLMConfig.LLMProvider != "" {
-		llmConfigs = append(llmConfigs, config.ReceiptImageRecognitionLLMConfig)
-	}
-
-	llmConfigs = append(llmConfigs, config.ReceiptImageRecognitionLLMConfig.FallbackModels...)
-
-	models := make([]*receiptImageRecognitionModelEntry, 0, len(llmConfigs))
-
-	for i := 0; i < len(llmConfigs); i++ {
-		llmConfig := llmConfigs[i]
-
-		if llmConfig == nil || llmConfig.LLMProvider == "" {
-			continue
-		}
-
-		llmProvider, err := initializeLargeLanguageModelProvider(llmConfig, config.EnableDebugLog)
-
-		if err != nil {
-			return err
-		}
-
-		if llmProvider == nil {
-			continue
-		}
-
-		models = append(models, &receiptImageRecognitionModelEntry{
-			config:   llmConfig,
-			provider: llmProvider,
-			label:    getLargeLanguageModelLabel(llmConfig),
-		})
+	if err != nil {
+		return err
 	}
 
 	Container.receiptImageRecognitionModels = models
@@ -160,7 +131,71 @@ func InitializeLargeLanguageModelProvider(config *settings.Config) error {
 		Container.receiptImageRecognitionCurrentProvider = nil
 	}
 
+	taskModels, err := initializeReceiptImageRecognitionModels(config, config.AIRecognitionTaskLLMConfig)
+
+	if err != nil {
+		return err
+	}
+
+	Container.recognitionTaskModels = taskModels
+
+	if len(taskModels) > 0 {
+		Container.recognitionTaskCurrentProvider = taskModels[0].provider
+
+		labels := make([]string, 0, len(taskModels))
+
+		for i := 0; i < len(taskModels); i++ {
+			labels = append(labels, taskModels[i].label)
+		}
+
+		log.BootInfof(core.NewNullContext(), "[llm.InitializeLargeLanguageModelProvider] %d recognition task model(s) loaded: %s", len(taskModels), strings.Join(labels, ", "))
+	} else {
+		Container.recognitionTaskCurrentProvider = nil
+	}
+
 	return nil
+}
+
+func initializeReceiptImageRecognitionModels(config *settings.Config, primaryConfig *settings.LLMConfig) ([]*receiptImageRecognitionModelEntry, error) {
+	if primaryConfig == nil {
+		return nil, nil
+	}
+
+	llmConfigs := make([]*settings.LLMConfig, 0, 1+len(primaryConfig.FallbackModels))
+
+	if primaryConfig.LLMProvider != "" {
+		llmConfigs = append(llmConfigs, primaryConfig)
+	}
+
+	llmConfigs = append(llmConfigs, primaryConfig.FallbackModels...)
+
+	models := make([]*receiptImageRecognitionModelEntry, 0, len(llmConfigs))
+
+	for i := 0; i < len(llmConfigs); i++ {
+		llmConfig := llmConfigs[i]
+
+		if llmConfig == nil || llmConfig.LLMProvider == "" {
+			continue
+		}
+
+		llmProvider, err := initializeLargeLanguageModelProvider(llmConfig, config.EnableDebugLog)
+
+		if err != nil {
+			return nil, err
+		}
+
+		if llmProvider == nil {
+			continue
+		}
+
+		models = append(models, &receiptImageRecognitionModelEntry{
+			config:   llmConfig,
+			provider: llmProvider,
+			label:    getLargeLanguageModelLabel(llmConfig),
+		})
+	}
+
+	return models, nil
 }
 
 func initializeLargeLanguageModelProvider(llmConfig *settings.LLMConfig, enableResponseLog bool) (provider.LargeLanguageModelProvider, error) {
@@ -306,6 +341,86 @@ func (l *LargeLanguageModelProviderContainer) GetJsonResponseByReceiptImageRecog
 	}
 
 	log.Errorf(c, "[llm.GetJsonResponseByReceiptImageRecognitionModel] all %d attempt(s) with %d configured model(s) failed for user \"uid:%d\" after %s, last error: %s",
+		attempts, total, uid, time.Since(startTime).String(), lastError.Error())
+
+	return nil, lastError
+}
+
+// GetJsonResponseByAIRecognitionTaskModel returns the json response from one of the models configured for async
+// recognition tasks (local-first with cloud fallback).
+func (l *LargeLanguageModelProviderContainer) GetJsonResponseByAIRecognitionTaskModel(c core.Context, uid int64, currentConfig *settings.Config, request *data.LargeLanguageModelRequest) (*data.LargeLanguageModelTextualResponse, error) {
+	if currentConfig.AIRecognitionTaskLLMConfig == nil || len(l.recognitionTaskModels) == 0 {
+		return nil, errs.ErrInvalidLLMProvider
+	}
+
+	llmConfig := currentConfig.AIRecognitionTaskLLMConfig
+	models := l.recognitionTaskModels
+	total := len(models)
+
+	startIndex := 0
+
+	if llmConfig.RotateModels && total > 1 {
+		startIndex = int((l.recognitionTaskRotation.Add(1) - 1) % uint64(total))
+	}
+
+	now := time.Now()
+	minRemainingTime := time.Duration(llmConfig.LargeLanguageModelAPIRequestTimeoutPerModel) * time.Millisecond / 3
+
+	if minRemainingTime < receiptImageRecognitionMinRemainingTime {
+		minRemainingTime = receiptImageRecognitionMinRemainingTime
+	}
+
+	order := buildReceiptImageRecognitionAttemptOrder(models, startIndex, now)
+	deadline := now.Add(time.Duration(llmConfig.LargeLanguageModelAPIRequestTimeout) * time.Millisecond)
+
+	startTime := now
+	attempts := 0
+	var lastError error = nil
+
+	for i := 0; i < len(order); i++ {
+		if err := c.Err(); err != nil {
+			log.Warnf(c, "[llm.GetJsonResponseByAIRecognitionTaskModel] stop trying further models for user \"uid:%d\", because the request has been canceled", uid)
+			break
+		}
+
+		if attempts > 0 && time.Until(deadline) < minRemainingTime {
+			log.Warnf(c, "[llm.GetJsonResponseByAIRecognitionTaskModel] stop trying further models for user \"uid:%d\", because only %s is left in the request budget", uid, time.Until(deadline).String())
+			break
+		}
+
+		entry := order[i]
+		attempts++
+		attemptStartedAt := time.Now()
+
+		response, err := entry.provider.GetJsonResponse(c, uid, entry.config, request)
+
+		if err == nil && (response == nil || strings.TrimSpace(response.Content) == "") {
+			err = errs.ErrFailedToRequestRemoteApi
+		}
+
+		if err == nil {
+			entry.recordSuccess()
+			log.Infof(c, "[llm.GetJsonResponseByAIRecognitionTaskModel] attempt %d (model \"%s\") succeeded after %s for user \"uid:%d\", total elapsed %s",
+				attempts, entry.label, time.Since(attemptStartedAt).String(), uid, time.Since(startTime).String())
+			return response, nil
+		}
+
+		lastError = err
+		cooldown := entry.recordFailure(time.Now())
+
+		log.Warnf(c, "[llm.GetJsonResponseByAIRecognitionTaskModel] attempt %d (model \"%s\") failed after %s for user \"uid:%d\", because %s",
+			attempts, entry.label, time.Since(attemptStartedAt).String(), uid, err.Error())
+
+		if cooldown > 0 {
+			log.Warnf(c, "[llm.GetJsonResponseByAIRecognitionTaskModel] model \"%s\" opened the circuit breaker for %s", entry.label, cooldown.String())
+		}
+	}
+
+	if lastError == nil {
+		lastError = errs.ErrFailedToRequestRemoteApi
+	}
+
+	log.Errorf(c, "[llm.GetJsonResponseByAIRecognitionTaskModel] all %d attempt(s) with %d configured model(s) failed for user \"uid:%d\" after %s, last error: %s",
 		attempts, total, uid, time.Since(startTime).String(), lastError.Error())
 
 	return nil, lastError

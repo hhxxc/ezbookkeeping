@@ -55,7 +55,7 @@ type transactionParseContext struct {
 	tagNames              []string
 }
 
-func (a *LargeLanguageModelsApi) getTransactionParseContext(c *core.WebContext, uid int64) (*transactionParseContext, *errs.Error) {
+func (a *LargeLanguageModelsApi) getTransactionParseContext(c core.Context, uid int64) (*transactionParseContext, *errs.Error) {
 	accounts, err := a.accounts.GetAllAccountsByUid(c, uid)
 
 	if err != nil {
@@ -125,7 +125,7 @@ func (a *LargeLanguageModelsApi) getTransactionParseContext(c *core.WebContext, 
 	return context, nil
 }
 
-func (a *LargeLanguageModelsApi) renderTransactionParseSystemPrompt(c *core.WebContext, uid int64, clientTimezone *time.Location, templateName templates.KnownTemplate, context *transactionParseContext) (string, *errs.Error) {
+func (a *LargeLanguageModelsApi) renderTransactionParseSystemPrompt(c core.Context, uid int64, clientTimezone *time.Location, templateName templates.KnownTemplate, context *transactionParseContext) (string, *errs.Error) {
 	systemPrompt, err := templates.GetTemplate(templateName)
 
 	if err != nil {
@@ -372,7 +372,7 @@ func mergeRecognizedResultTagNames(results []*models.RecognizedReceiptImageResul
 }
 
 // parseRecognizedTransactionsContent parses the llm response content into recognized transaction responses
-func (a *LargeLanguageModelsApi) parseRecognizedTransactionsContent(c *core.WebContext, uid int64, clientTimezone *time.Location, content string, context *transactionParseContext) ([]*models.RecognizedReceiptImageResponse, *errs.Error) {
+func (a *LargeLanguageModelsApi) parseRecognizedTransactionsContent(c core.Context, uid int64, clientTimezone *time.Location, content string, context *transactionParseContext) ([]*models.RecognizedReceiptImageResponse, *errs.Error) {
 	trimmedContent := extractJsonPayload(content)
 
 	// Try parsing as array first (new format)
@@ -542,7 +542,7 @@ func (a *LargeLanguageModelsApi) RecognizeReceiptImageHandler(c *core.WebContext
 	return a.parseRecognizedTransactionsContent(c, uid, clientTimezone, llmResponse.Content, context)
 }
 
-func (a *LargeLanguageModelsApi) parseRecognizedReceiptImageResponse(c *core.WebContext, uid int64, clientTimezone *time.Location, recognizedResult *models.RecognizedReceiptImageResult, accountMap map[string]*models.Account, expenseCategoryMap map[string]*models.TransactionCategory, incomeCategoryMap map[string]*models.TransactionCategory, transferCategoryMap map[string]*models.TransactionCategory, tagMap map[string]*models.TransactionTag) (*models.RecognizedReceiptImageResponse, *errs.Error) {
+func (a *LargeLanguageModelsApi) parseRecognizedReceiptImageResponse(c core.Context, uid int64, clientTimezone *time.Location, recognizedResult *models.RecognizedReceiptImageResult, accountMap map[string]*models.Account, expenseCategoryMap map[string]*models.TransactionCategory, incomeCategoryMap map[string]*models.TransactionCategory, transferCategoryMap map[string]*models.TransactionCategory, tagMap map[string]*models.TransactionTag) (*models.RecognizedReceiptImageResponse, *errs.Error) {
 	recognizedReceiptImageResponse := &models.RecognizedReceiptImageResponse{
 		Type: models.TRANSACTION_TYPE_EXPENSE,
 	}
@@ -739,7 +739,7 @@ var paymentChannelKeywordGroups = [][]string{
 // the user's configured names (e.g. "交通出行" vs "出行"); an exact-only match
 // leaves the category id empty and clients then fall back to the first category,
 // which caused obvious misclassification (gas station receipt -> food category).
-func matchCategoryByName(c *core.WebContext, uid int64, name string, categoryMap map[string]*models.TransactionCategory) *models.TransactionCategory {
+func matchCategoryByName(c core.Context, uid int64, name string, categoryMap map[string]*models.TransactionCategory) *models.TransactionCategory {
 	if category, exists := categoryMap[name]; exists {
 		return category
 	}
@@ -771,7 +771,7 @@ func matchCategoryByName(c *core.WebContext, uid int64, name string, categoryMap
 	return nil
 }
 
-func matchAccountByName(c *core.WebContext, uid int64, name string, accountMap map[string]*models.Account) *models.Account {
+func matchAccountByName(c core.Context, uid int64, name string, accountMap map[string]*models.Account) *models.Account {
 	if account, exists := accountMap[name]; exists {
 		return account
 	}

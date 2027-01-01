@@ -1,0 +1,272 @@
+package services
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/mayswind/ezbookkeeping/pkg/core"
+	"github.com/mayswind/ezbookkeeping/pkg/datastore"
+	"github.com/mayswind/ezbookkeeping/pkg/errs"
+	"github.com/mayswind/ezbookkeeping/pkg/log"
+	"github.com/mayswind/ezbookkeeping/pkg/models"
+	"github.com/mayswind/ezbookkeeping/pkg/settings"
+	"github.com/mayswind/ezbookkeeping/pkg/uuid"
+)
+
+const (
+	recognitionTaskStorageDirName = "recognition_tasks"
+	recognitionTaskMaxListCount   = 100
+	recognitionTaskDefaultList    = 50
+)
+
+// RecognitionTaskService represents async AI receipt recognition task service
+type RecognitionTaskService struct {
+	ServiceUsingDB
+	ServiceUsingConfig
+	ServiceUsingUuid
+}
+
+// Initialize a recognition task service singleton instance
+var (
+	RecognitionTasks = &RecognitionTaskService{
+		ServiceUsingDB: ServiceUsingDB{
+			container: datastore.Container,
+		},
+		ServiceUsingConfig: ServiceUsingConfig{
+			container: settings.Container,
+		},
+		ServiceUsingUuid: ServiceUsingUuid{
+			container: uuid.Container,
+		},
+	}
+)
+
+func (s *RecognitionTaskService) getTaskImagePath(task *models.RecognitionTask) string {
+	return filepath.Join(s.CurrentConfig().LocalFileSystemPath, recognitionTaskStorageDirName, fmt.Sprintf("%d.%s", task.TaskId, task.ImageExtension))
+}
+
+// CreateTask creates a new pending recognition task and saves its image to the local storage.
+func (s *RecognitionTaskService) CreateTask(c core.Context, uid int64, imageData []byte, fileExtension string, source string, timezoneOffset int, timezoneName string, clientIp string) (*models.RecognitionTask, error) {
+	if uid <= 0 {
+		return nil, errs.ErrUserIdInvalid
+	}
+
+	now := time.Now().Unix()
+	taskId := s.GenerateUuid(uuid.UUID_TYPE_RECOGNITION_TASK)
+
+	if taskId <= 0 {
+		return nil, errs.ErrOperationFailed
+	}
+
+	task := &models.RecognitionTask{
+		TaskId:            taskId,
+		Uid:               uid,
+		Deleted:           false,
+		Status:            models.RECOGNITION_TASK_STATUS_PENDING,
+		Progress:          5,
+		ProgressText:      "排队中",
+		Source:            source,
+		ImageExtension:    fileExtension,
+		TimezoneOffset:    int16(timezoneOffset),
+		TimezoneName:      timezoneName,
+		ClientIp:          clientIp,
+		CreatedUnixTime:   now,
+		UpdatedUnixTime:   now,
+		StartedUnixTime:   0,
+		CompletedUnixTime: 0,
+	}
+
+	imagePath := s.getTaskImagePath(task)
+
+	if err := os.MkdirAll(filepath.Dir(imagePath), 0755); err != nil {
+		log.Errorf(c, "[recognition_tasks.CreateTask] failed to create image directory for user \"uid:%d\", because %s", uid, err.Error())
+		return nil, errs.ErrOperationFailed
+	}
+
+	if err := os.WriteFile(imagePath, imageData, 0644); err != nil {
+		log.Errorf(c, "[recognition_tasks.CreateTask] failed to save image for user \"uid:%d\", because %s", uid, err.Error())
+		return nil, errs.ErrOperationFailed
+	}
+
+	if _, err := s.UserDataDB(uid).NewSession(c).Insert(task); err != nil {
+		_ = os.Remove(imagePath)
+		log.Errorf(c, "[recognition_tasks.CreateTask] failed to insert task for user \"uid:%d\", because %s", uid, err.Error())
+		return nil, errs.ErrOperationFailed
+	}
+
+	return task, nil
+}
+
+// GetTaskById returns a recognition task by task id for the user.
+func (s *RecognitionTaskService) GetTaskById(c core.Context, uid int64, taskId int64) (*models.RecognitionTask, error) {
+	if uid <= 0 {
+		return nil, errs.ErrUserIdInvalid
+	}
+
+	if taskId <= 0 {
+		return nil, errs.ErrParameterInvalid
+	}
+
+	task := &models.RecognitionTask{}
+	has, err := s.UserDataDB(uid).NewSession(c).Where("uid=? AND deleted=? AND task_id=?", uid, false, taskId).Get(task)
+
+	if err != nil {
+		return nil, err
+	} else if !has {
+		return nil, errs.ErrParameterInvalid
+	}
+
+	return task, nil
+}
+
+// GetRecentTasks returns recent recognition tasks of the user, newest first.
+func (s *RecognitionTaskService) GetRecentTasks(c core.Context, uid int64, limit int) ([]*models.RecognitionTask, error) {
+	if uid <= 0 {
+		return nil, errs.ErrUserIdInvalid
+	}
+
+	if limit <= 0 {
+		limit = recognitionTaskDefaultList
+	} else if limit > recognitionTaskMaxListCount {
+		limit = recognitionTaskMaxListCount
+	}
+
+	var tasks []*models.RecognitionTask
+	err := s.UserDataDB(uid).NewSession(c).Where("uid=? AND deleted=?", uid, false).OrderBy("created_unix_time desc, task_id desc").Limit(limit).Find(&tasks)
+
+	return tasks, err
+}
+
+// ResetProcessingTasks requeues tasks that were being processed when the server stopped.
+func (s *RecognitionTaskService) ResetProcessingTasks(c core.Context) error {
+	updateModel := &models.RecognitionTask{
+		Status:       models.RECOGNITION_TASK_STATUS_PENDING,
+		Progress:     5,
+		ProgressText: "排队中",
+	}
+
+	_, err := s.UserDataDB(0).NewSession(c).Cols("status", "progress", "progress_text").Where("status=? AND deleted=?", models.RECOGNITION_TASK_STATUS_PROCESSING, false).Update(updateModel)
+	return err
+}
+
+// ClaimNextPendingTask claims the oldest pending task for processing. Returns nil if no pending task exists.
+func (s *RecognitionTaskService) ClaimNextPendingTask(c core.Context) (*models.RecognitionTask, error) {
+	task := &models.RecognitionTask{}
+	has, err := s.UserDataDB(0).NewSession(c).Where("status=? AND deleted=?", models.RECOGNITION_TASK_STATUS_PENDING, false).OrderBy("created_unix_time asc, task_id asc").Get(task)
+
+	if err != nil || !has {
+		return nil, err
+	}
+
+	now := time.Now().Unix()
+	updateModel := &models.RecognitionTask{
+		Status:          models.RECOGNITION_TASK_STATUS_PROCESSING,
+		Progress:        15,
+		ProgressText:    "AI 识别中",
+		StartedUnixTime: now,
+		UpdatedUnixTime: now,
+	}
+
+	updatedRows, err := s.UserDataDB(0).NewSession(c).Cols("status", "progress", "progress_text", "started_unix_time", "updated_unix_time").
+		Where("task_id=? AND status=? AND deleted=?", task.TaskId, models.RECOGNITION_TASK_STATUS_PENDING, false).Update(updateModel)
+
+	if err != nil {
+		return nil, err
+	} else if updatedRows < 1 {
+		return nil, nil
+	}
+
+	task.Status = updateModel.Status
+	task.Progress = updateModel.Progress
+	task.ProgressText = updateModel.ProgressText
+	task.StartedUnixTime = now
+	task.UpdatedUnixTime = now
+
+	return task, nil
+}
+
+// UpdateTaskProgress updates the progress of a processing task.
+func (s *RecognitionTaskService) UpdateTaskProgress(c core.Context, taskId int64, progress uint8, progressText string) error {
+	now := time.Now().Unix()
+	updateModel := &models.RecognitionTask{
+		Progress:        progress,
+		ProgressText:    progressText,
+		UpdatedUnixTime: now,
+	}
+
+	_, err := s.UserDataDB(0).NewSession(c).Cols("progress", "progress_text", "updated_unix_time").Where("task_id=? AND deleted=?", taskId, false).Update(updateModel)
+	return err
+}
+
+// CompleteTask marks a task as completed with the recognition result JSON.
+func (s *RecognitionTaskService) CompleteTask(c core.Context, taskId int64, resultJson string, resultCount int32) error {
+	now := time.Now().Unix()
+	updateModel := &models.RecognitionTask{
+		Status:            models.RECOGNITION_TASK_STATUS_COMPLETED,
+		Progress:          100,
+		ProgressText:      "识别完成",
+		ResultJson:        resultJson,
+		ResultCount:       resultCount,
+		ErrorMessage:      "",
+		CompletedUnixTime: now,
+		UpdatedUnixTime:   now,
+	}
+
+	_, err := s.UserDataDB(0).NewSession(c).Cols("status", "progress", "progress_text", "result_json", "result_count", "error_message", "completed_unix_time", "updated_unix_time").Where("task_id=? AND deleted=?", taskId, false).Update(updateModel)
+	return err
+}
+
+// FailTask marks a task as failed with an error message.
+func (s *RecognitionTaskService) FailTask(c core.Context, taskId int64, errorMessage string) error {
+	now := time.Now().Unix()
+
+	if len(errorMessage) > 250 {
+		errorMessage = errorMessage[:250]
+	}
+
+	updateModel := &models.RecognitionTask{
+		Status:            models.RECOGNITION_TASK_STATUS_FAILED,
+		Progress:          100,
+		ProgressText:      "识别失败",
+		ErrorMessage:      errorMessage,
+		CompletedUnixTime: now,
+		UpdatedUnixTime:   now,
+	}
+
+	_, err := s.UserDataDB(0).NewSession(c).Cols("status", "progress", "progress_text", "error_message", "completed_unix_time", "updated_unix_time").Where("task_id=? AND deleted=?", taskId, false).Update(updateModel)
+	return err
+}
+
+// DeleteTask soft deletes a task and removes its stored image file.
+func (s *RecognitionTaskService) DeleteTask(c core.Context, uid int64, taskId int64) error {
+	task, err := s.GetTaskById(c, uid, taskId)
+
+	if err != nil {
+		return err
+	}
+
+	now := time.Now().Unix()
+	updateModel := &models.RecognitionTask{
+		Deleted:         true,
+		DeletedUnixTime: now,
+		UpdatedUnixTime: now,
+	}
+
+	updatedRows, err := s.UserDataDB(uid).NewSession(c).Cols("deleted", "deleted_unix_time", "updated_unix_time").Where("uid=? AND task_id=? AND deleted=?", uid, taskId, false).Update(updateModel)
+
+	if err != nil {
+		return err
+	} else if updatedRows < 1 {
+		return errs.ErrParameterInvalid
+	}
+
+	_ = os.Remove(s.getTaskImagePath(task))
+	return nil
+}
+
+// ReadTaskImage returns the stored image data of a task.
+func (s *RecognitionTaskService) ReadTaskImage(task *models.RecognitionTask) ([]byte, error) {
+	return os.ReadFile(s.getTaskImagePath(task))
+}
