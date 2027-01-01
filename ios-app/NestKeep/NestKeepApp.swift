@@ -32,9 +32,19 @@ struct NestKeepApp: App {
         }
     }
 
-    /// 处理 nestkeep://receipt 深链（Share Extension 分享截图/图片唤醒）。
+    /// 处理深链：nestkeep://receipt（分享扩展分享图片唤醒）与
+    /// nestkeep://recognition-task/<taskId>（Bark 完成推送点击打开对应识图任务）。
     private func handleOpenURL(_ url: URL) {
-        guard url.scheme == "nestkeep", url.host == "receipt" else { return }
-        ShareReceiptRelay.shared.deliverFromShareExtension()
+        guard url.scheme == "nestkeep" else { return }
+
+        if url.host == "receipt" {
+            ShareReceiptRelay.shared.deliverFromShareExtension()
+        } else if url.host == "recognition-task" {
+            let taskId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !taskId.isEmpty else { return }
+            Task { @MainActor in
+                RecognitionTaskCenter.shared.handleDeepLink(taskId: taskId)
+            }
+        }
     }
 }

@@ -77,13 +77,11 @@ struct MainTabView: View {
     @ObservedObject private var serverSettings = ServerSettings.shared
     /// 截屏监听（ObservableObject，订阅 pendingBatch 弹提示）
     @ObservedObject private var screenshotWatcher = ScreenshotWatcher.shared
-    /// 分享扩展深链中转（订阅待识别图片，非空时进识图页）
+    /// 分享扩展深链中转（订阅待识别图片，非空时直接创建识图任务）
     @ObservedObject private var shareRelay = ShareReceiptRelay.shared
+    /// 异步识图任务中心（截屏/分享/手动入口统一建任务，列表进度与推送深链）
+    @ObservedObject private var taskCenter = RecognitionTaskCenter.shared
     @Environment(\.scenePhase) private var scenePhase
-    /// 截屏收集到的图片批次（非空时弹「识别刚截的图？」提示）
-    @State private var pendingScreenshots: [Data] = []
-    /// 是否正在展示截屏识别提示
-    @State private var showScreenshotPrompt = false
     /// 本次启动是否已经自动打开过记账页（秒开模式只在启动时触发一次）
     @State private var didLaunchToEdit = false
 
@@ -148,13 +146,13 @@ struct MainTabView: View {
             Button("模板与计划账单") { showTemplates = true }
             // 入口常驻（不再按 server_settings 门控）：开关拉取失败会让菜单项消失难排查；
             // 后端未开启对应能力时进去会收到明确报错
-            Button("AI 识图记账") { aiFlow.start() }
+            Button("AI 识图记账") { taskCenter.pickAndEnqueue() }
             Button("语音记账") { voiceFlow.start() }
             Button("取消", role: .cancel) {}
         } message: {
             Text("选择记账方式")
         }
-        // AI 识图直连流程：直接拉起相册，选完图进识别页；识别页关闭后通知首页刷新
+        // 识别结果确认页（AIReceiptView）：任务完成后再进来核对入账，关闭后通知首页刷新
         .modifier(AIReceiptFlowModifier(flow: aiFlow, onReceiptDismiss: {
             NotificationCenter.default.post(name: .transactionsChanged, object: nil)
         }))
@@ -162,20 +160,9 @@ struct MainTabView: View {
         .modifier(AIVoiceFlowModifier(flow: voiceFlow, onResultsDismiss: {
             NotificationCenter.default.post(name: .transactionsChanged, object: nil)
         }))
-        // 截屏记账：截屏批次收集完成后弹「识别刚截的图？」提示，确认后直接进识图页
-        .alert("识别刚截的图？", isPresented: $showScreenshotPrompt) {
-            Button("识别") {
-                let datas = pendingScreenshots
-                pendingScreenshots = []
-                aiFlow.startWithImages(datas)
-            }
-            Button("取消", role: .cancel) {
-                pendingScreenshots = []
-            }
-        } message: {
-            Text(pendingScreenshots.count > 1
-                 ? "检测到 \(pendingScreenshots.count) 张截图，识别并核对后入账。"
-                 : "检测到 1 张截图，识别并核对后入账。")
+        // 识图任务列表（进度条/完成结果/失败原因；Bark 推送点击也走这里）
+        .sheet(isPresented: $taskCenter.showList) {
+            RecognitionTasksView()
         }
         .sheet(isPresented: $showTemplates) {
             NavigationView {
@@ -192,24 +179,29 @@ struct MainTabView: View {
             StartupMetrics.shared.markOnce("main-first-frame")
             openEditorOnLaunchIfNeeded()
         }
-        // 订阅截屏批次：非空时弹「识别刚截的图？」提示
+        // 订阅截屏批次：自动创建识图任务并打开任务列表（不再弹确认窗等手动点「识别」）
         .onReceive(screenshotWatcher.$pendingBatch) { batch in
             guard !batch.isEmpty else { return }
-            pendingScreenshots = batch
-            showScreenshotPrompt = true
             screenshotWatcher.clearPending()
+            Task { @MainActor in
+                await taskCenter.enqueue(images: batch, source: "screenshot")
+            }
         }
-        // 订阅分享扩展深链：非空时直接进识图页（用户已在分享菜单点了「巢记」，无需再确认）
+        // 订阅分享扩展深链：直接创建识图任务（完成后推送，不再同步等待识别）
         .onReceive(shareRelay.$pendingImages) { datas in
             guard !datas.isEmpty else { return }
             shareRelay.clear()
-            aiFlow.startWithImages(datas)
+            Task { @MainActor in
+                await taskCenter.enqueue(images: datas, source: "share")
+            }
         }
         .task {
             await ServerSettings.shared.loadIfNeeded()
             StartupMetrics.shared.markOnce("server-settings")
             await ThemeManager.shared.syncFromCloud()
             await UpdateStore.shared.autoCheckIfNeeded()
+            await taskCenter.refresh()
+            screenshotWatcher.requestScan()
         }
         // 回前台补拉服务端设置：冷启动拉取失败（隧道未就绪等）会导致
         // 「AI 识图」入口整个会话消失，回前台自愈一次。
@@ -227,11 +219,13 @@ struct MainTabView: View {
                     AIReceiptFlow.healStuckPresentation()
                 }
                 // 分享扩展写完图后无法主动唤醒 App（iOS 限制），用户切回巢记时
-                // 在这里消费 App Group 里的待识别图片进识图页。
+                // 在这里消费 App Group 里的待识别图片并创建识图任务。
                 if ShareReceiptStore.hasPendingImages() {
                     let datas = ShareReceiptStore.consumePendingImages()
                     if !datas.isEmpty {
-                        aiFlow.startWithImages(datas)
+                        Task { @MainActor in
+                            await taskCenter.enqueue(images: datas, source: "share")
+                        }
                     }
                 }
             }
@@ -243,7 +237,7 @@ struct MainTabView: View {
     private func openEditorOnLaunchIfNeeded() {
         guard !didLaunchToEdit, UserDefaults.standard.bool(forKey: "nestkeep.launchToEdit") else { return }
         didLaunchToEdit = true
-        guard !ShareReceiptStore.hasPendingImages(), pendingScreenshots.isEmpty,
+        guard !ShareReceiptStore.hasPendingImages(), !screenshotWatcher.hasPendingBatch,
               shareRelay.pendingImages.isEmpty else { return }
         // 等首帧布局稳定再弹，避免 onAppear 当帧弹 sheet 被系统丢弃
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {

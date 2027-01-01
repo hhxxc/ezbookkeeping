@@ -19,6 +19,8 @@
 		907c35a90d12535582c24aca /* LocalLedgerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3a3b3cc22d4154cb8c444570 /* LocalLedgerStore.swift */; };
 		ecb68b58493a52a09deef5c1 /* PictureUploader.swift in Sources */ = {isa = PBXBuildFile; fileRef = e9f53efa1b31536d8458a290 /* PictureUploader.swift */; };
 		6715215fcd535d969f8d6280 /* ReceiptRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91d072c7a11d57cfa8b72024 /* ReceiptRecognizer.swift */; };
+		91d131dd83ba54e891bb76e3 /* RecognitionTaskCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45494bd0f1aa5ab1bcb765b8 /* RecognitionTaskCenter.swift */; };
+		34d66f49f01053699abc7df7 /* RecognitionTaskService.swift in Sources */ = {isa = PBXBuildFile; fileRef = f6a9aefa3a2e532387008c3d /* RecognitionTaskService.swift */; };
 		e6953ed6e58159b3b0b474d9 /* ScreenshotWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = df29f1e624a3524f87b96c3c /* ScreenshotWatcher.swift */; };
 		338c858929485dca8755738d /* ServerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58854c8306d45b57bb373c14 /* ServerSettings.swift */; };
 		d4a3b216a6b75a21abcebabc /* ShareReceiptRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = f5f3cf2c713458938ca8ce31 /* ShareReceiptRelay.swift */; };
@@ -61,6 +63,7 @@
 		5796c59537205f95b42bb9c8 /* MoveAllTransactionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93fbc423f4e65cba8a20f613 /* MoveAllTransactionsView.swift */; };
 		de1134197e295f29b40c1832 /* PresetCategoriesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = e81840588cd05eec8525384e /* PresetCategoriesView.swift */; };
 		62685a5156795bc3b514dff5 /* ProfileEditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7c74bce7fa425c03942f8c4c /* ProfileEditView.swift */; };
+		b19280b30209503682322f7f /* RecognitionTasksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 759fbfed50795f07ae171b13 /* RecognitionTasksView.swift */; };
 		bffbd7c8d7865cd8bdfb14ef /* ReconciliationShareCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8edf1bd152d1552a846af5ab /* ReconciliationShareCard.swift */; };
 		ea634148d9e85cf580c47620 /* ReconciliationStatementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = aca9531efb715bcca0a6ed69 /* ReconciliationStatementView.swift */; };
 		df3d8fb2acd85116a0144ac1 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79ace7319d6955619bef9c0d /* RootView.swift */; };
@@ -139,6 +142,8 @@
 		3a3b3cc22d4154cb8c444570 /* LocalLedgerStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/LocalLedgerStore.swift; sourceTree = "<group>"; };
 		e9f53efa1b31536d8458a290 /* PictureUploader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/PictureUploader.swift; sourceTree = "<group>"; };
 		91d072c7a11d57cfa8b72024 /* ReceiptRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ReceiptRecognizer.swift; sourceTree = "<group>"; };
+		45494bd0f1aa5ab1bcb765b8 /* RecognitionTaskCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/RecognitionTaskCenter.swift; sourceTree = "<group>"; };
+		f6a9aefa3a2e532387008c3d /* RecognitionTaskService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/RecognitionTaskService.swift; sourceTree = "<group>"; };
 		df29f1e624a3524f87b96c3c /* ScreenshotWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ScreenshotWatcher.swift; sourceTree = "<group>"; };
 		58854c8306d45b57bb373c14 /* ServerSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ServerSettings.swift; sourceTree = "<group>"; };
 		f5f3cf2c713458938ca8ce31 /* ShareReceiptRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ShareReceiptRelay.swift; sourceTree = "<group>"; };
@@ -181,6 +186,7 @@
 		93fbc423f4e65cba8a20f613 /* MoveAllTransactionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/MoveAllTransactionsView.swift; sourceTree = "<group>"; };
 		e81840588cd05eec8525384e /* PresetCategoriesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/PresetCategoriesView.swift; sourceTree = "<group>"; };
 		7c74bce7fa425c03942f8c4c /* ProfileEditView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/ProfileEditView.swift; sourceTree = "<group>"; };
+		759fbfed50795f07ae171b13 /* RecognitionTasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/RecognitionTasksView.swift; sourceTree = "<group>"; };
 		8edf1bd152d1552a846af5ab /* ReconciliationShareCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/ReconciliationShareCard.swift; sourceTree = "<group>"; };
 		aca9531efb715bcca0a6ed69 /* ReconciliationStatementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/ReconciliationStatementView.swift; sourceTree = "<group>"; };
 		79ace7319d6955619bef9c0d /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/RootView.swift; sourceTree = "<group>"; };
@@ -245,6 +251,8 @@
 				3a3b3cc22d4154cb8c444570 /* LocalLedgerStore.swift */,
 				e9f53efa1b31536d8458a290 /* PictureUploader.swift */,
 				91d072c7a11d57cfa8b72024 /* ReceiptRecognizer.swift */,
+				45494bd0f1aa5ab1bcb765b8 /* RecognitionTaskCenter.swift */,
+				f6a9aefa3a2e532387008c3d /* RecognitionTaskService.swift */,
 				df29f1e624a3524f87b96c3c /* ScreenshotWatcher.swift */,
 				58854c8306d45b57bb373c14 /* ServerSettings.swift */,
 				f5f3cf2c713458938ca8ce31 /* ShareReceiptRelay.swift */,
@@ -287,6 +295,7 @@
 				93fbc423f4e65cba8a20f613 /* MoveAllTransactionsView.swift */,
 				e81840588cd05eec8525384e /* PresetCategoriesView.swift */,
 				7c74bce7fa425c03942f8c4c /* ProfileEditView.swift */,
+				759fbfed50795f07ae171b13 /* RecognitionTasksView.swift */,
 				8edf1bd152d1552a846af5ab /* ReconciliationShareCard.swift */,
 				aca9531efb715bcca0a6ed69 /* ReconciliationStatementView.swift */,
 				79ace7319d6955619bef9c0d /* RootView.swift */,
@@ -461,6 +470,8 @@
 				907c35a90d12535582c24aca /* LocalLedgerStore.swift in Sources */,
 				ecb68b58493a52a09deef5c1 /* PictureUploader.swift in Sources */,
 				6715215fcd535d969f8d6280 /* ReceiptRecognizer.swift in Sources */,
+				91d131dd83ba54e891bb76e3 /* RecognitionTaskCenter.swift in Sources */,
+				34d66f49f01053699abc7df7 /* RecognitionTaskService.swift in Sources */,
 				e6953ed6e58159b3b0b474d9 /* ScreenshotWatcher.swift in Sources */,
 				338c858929485dca8755738d /* ServerSettings.swift in Sources */,
 				d4a3b216a6b75a21abcebabc /* ShareReceiptRelay.swift in Sources */,
@@ -503,6 +514,7 @@
 				5796c59537205f95b42bb9c8 /* MoveAllTransactionsView.swift in Sources */,
 				de1134197e295f29b40c1832 /* PresetCategoriesView.swift in Sources */,
 				62685a5156795bc3b514dff5 /* ProfileEditView.swift in Sources */,
+				b19280b30209503682322f7f /* RecognitionTasksView.swift in Sources */,
 				bffbd7c8d7865cd8bdfb14ef /* ReconciliationShareCard.swift in Sources */,
 				ea634148d9e85cf580c47620 /* ReconciliationStatementView.swift in Sources */,
 				df3d8fb2acd85116a0144ac1 /* RootView.swift in Sources */,

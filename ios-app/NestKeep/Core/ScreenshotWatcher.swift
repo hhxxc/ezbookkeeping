@@ -37,11 +37,24 @@ final class ScreenshotWatcher: NSObject, ObservableObject {
         pendingBatch = datas
     }
 
+    /// 是否有一批待处理截图（秒开模式让位判断用）
+    var hasPendingBatch: Bool { !pendingBatch.isEmpty }
+
     /// 静默窗口时长：这段时间内再有截屏就重置计时，把连拍合并成一批。
     private let debounceInterval: TimeInterval = 1.2
 
-    /// 回前台扫描时，认「最近多少秒内」新增的截图。
-    private let foregroundScanWindow: TimeInterval = 120
+    /// 首次运行（无历史扫描时间）只认最近多少秒内的截图，避免一装应用就把旧截图全扫进来。
+    private let firstRunScanWindow: TimeInterval = 120
+
+    /// 两次扫描之间重叠的秒数，容忍截图落盘/时钟误差
+    private let scanOverlap: TimeInterval = 5
+
+    /// 单次最多回扫多久的截图（App 很久没开时避免一次导入过多历史截图）
+    private let maxScanWindow: TimeInterval = 7 * 24 * 3600
+
+    /// 持久化键：上次扫描时间戳、已处理截图 localIdentifier
+    private let lastScanTimeKey = "nestkeep.screenshot.lastScanTime"
+    private let handledIdsKey = "nestkeep.screenshot.handledIds"
 
     /// 静默窗口计时任务。
     private var debounceWorkItem: DispatchWorkItem?
@@ -49,11 +62,14 @@ final class ScreenshotWatcher: NSObject, ObservableObject {
     /// 是否正在收集（防止连续触发重叠）。
     private var isCollecting = false
 
-    /// 已回调过的截图 localIdentifier（精确去重，替代模糊的时间戳）。
+    /// 已回调过的截图 localIdentifier（精确去重，跨启动持久化避免重复入队）。
     private var handledIdentifiers: Set<String> = []
 
     private override init() {
         super.init()
+        if let saved = UserDefaults.standard.stringArray(forKey: "nestkeep.screenshot.handledIds") {
+            handledIdentifiers = Set(saved)
+        }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleScreenshot),
@@ -133,6 +149,11 @@ final class ScreenshotWatcher: NSObject, ObservableObject {
         pendingBatch = []
     }
 
+    /// 主动触发一次扫描（App 冷启动/回前台时补扫离开期间新产生的截图）
+    func requestScan() {
+        scheduleDebounce()
+    }
+
     private func requestAndCollect() {
         let handler: (PHAuthorizationStatus) -> Void = { [weak self] status in
             DispatchQueue.main.async {
@@ -159,7 +180,17 @@ final class ScreenshotWatcher: NSObject, ObservableObject {
     private func fetchScreenshots(retry: Bool) {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        let since = Date().addingTimeInterval(-foregroundScanWindow)
+        let now = Date()
+        let savedLastScan = UserDefaults.standard.double(forKey: lastScanTimeKey)
+        let since: Date
+
+        if savedLastScan > 0 {
+            let overlapped = Date(timeIntervalSince1970: savedLastScan).addingTimeInterval(-scanOverlap)
+            let earliest = now.addingTimeInterval(-maxScanWindow)
+            since = overlapped > earliest ? overlapped : earliest
+        } else {
+            since = now.addingTimeInterval(-firstRunScanWindow)
+        }
         // 关键：精确过滤「截图」资产，避免误扫普通照片。
         // ⚠️ PHAsset 的查询 key 是「mediaSubtype」(单数)——PHFetchOptions 的 predicate
         //    走 Core Data 键值，写错成 mediaSubtypes(复数) 会导致查询恒返回空集，
@@ -192,6 +223,7 @@ final class ScreenshotWatcher: NSObject, ObservableObject {
                 }
             } else {
                 isCollecting = false
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastScanTimeKey)
                 deliver([])
             }
             return
@@ -202,10 +234,11 @@ final class ScreenshotWatcher: NSObject, ObservableObject {
             handledIdentifiers.insert(asset.localIdentifier)
         }
 
-        // 防止去重集合无限增长：超过 1000 条时清理（保留最近的行为依赖，这里简单重置）
+        // 防止去重集合无限增长：超过 1000 条时清空（回扫窗口本身有上限，旧截图不会重新被扫到）
         if handledIdentifiers.count > 1000 {
             handledIdentifiers.removeAll()
         }
+        UserDefaults.standard.set(Array(handledIdentifiers), forKey: handledIdsKey)
 
         let manager = PHImageManager.default()
         let reqOptions = PHImageRequestOptions()
@@ -233,6 +266,7 @@ final class ScreenshotWatcher: NSObject, ObservableObject {
         group.notify(queue: .main) { [weak self] in
             guard let self else { return }
             self.isCollecting = false
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: self.lastScanTimeKey)
             let result = slots.compactMap { $0 }
             self.deliver(result)
         }

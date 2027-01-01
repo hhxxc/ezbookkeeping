@@ -1,0 +1,196 @@
+import SwiftUI
+
+/// 识图任务列表：展示异步识别进度（进度条）、失败原因，完成后点开进入现有识别结果确认页。
+struct RecognitionTasksView: View {
+    @ObservedObject private var center = RecognitionTaskCenter.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var reviewingTask: RecognitionTask?
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(spacing: 12) {
+                    if let error = center.lastError, !error.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(Theme.expense)
+                            Text(error)
+                                .font(.system(size: 13))
+                                .foregroundColor(Theme.expense)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(12)
+                        .background(Theme.expense.opacity(0.08))
+                        .cornerRadius(12)
+                    }
+
+                    if center.tasks.isEmpty {
+                        emptyState
+                    } else {
+                        ForEach(center.tasks) { task in
+                            taskRow(task)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 24)
+            }
+            .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle("识图任务")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .foregroundColor(Theme.brand)
+                }
+            }
+            .sheet(item: $reviewingTask) { task in
+                AIReceiptView(initialResults: task.transactions ?? [], onClose: {
+                    reviewingTask = nil
+                })
+            }
+        }
+        .onAppear {
+            Task {
+                await center.refresh()
+                openDeepLinkedTaskIfReady()
+            }
+        }
+        .onReceive(center.$tasks) { _ in
+            openDeepLinkedTaskIfReady()
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 34))
+                .foregroundColor(.secondary)
+            Text("暂无识图任务")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.primary)
+            Text("截图后回到巢记、分享到巢记，或点首页「AI 识图」选图，都会自动创建识图任务；完成后会推送提醒。")
+                .font(.system(size: 13))
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+        }
+        .padding(.top, 80)
+    }
+
+    private func taskRow(_ task: RecognitionTask) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                statusIcon(task)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(sourceTitle(task.source))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.primary)
+                    Text(timeString(task.createdAt))
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+
+                Spacer(minLength: 0)
+
+                if task.isCompleted {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.secondary)
+                } else if !task.isActive {
+                    Button {
+                        Task { await center.delete(task) }
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 13))
+                            .foregroundColor(.secondary)
+                            .frame(width: 30, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if task.isActive {
+                ProgressView(value: Double(task.progress), total: 100)
+                    .progressViewStyle(.linear)
+                    .tint(Theme.brand)
+
+                HStack(spacing: 6) {
+                    Text(task.progressText?.isEmpty == false ? task.progressText! : (task.isPending ? "排队中" : "AI 识别中"))
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                    Spacer(minLength: 0)
+                    Text("\(task.progress)%")
+                        .font(.system(size: 12, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundColor(Theme.brand)
+                }
+            } else if task.isCompleted {
+                let count = task.transactionCount ?? task.transactions?.count ?? 0
+                Text("已识别 \(count) 笔交易，点开查看并入账")
+                    .font(.system(size: 13))
+                    .foregroundColor(Theme.brand)
+            } else {
+                Text(task.errorMessage?.isEmpty == false ? task.errorMessage! : "识别失败，请重试")
+                    .font(.system(size: 13))
+                    .foregroundColor(Theme.expense)
+                    .lineLimit(3)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(UIColor.secondarySystemGroupedBackground))
+        .cornerRadius(14)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if task.isCompleted {
+                reviewingTask = task
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func statusIcon(_ task: RecognitionTask) -> some View {
+        if task.isActive {
+            ProgressView()
+                .scaleEffect(0.8)
+                .frame(width: 28, height: 28)
+        } else if task.isCompleted {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 22))
+                .foregroundColor(Theme.brand)
+                .frame(width: 28, height: 28)
+        } else {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 22))
+                .foregroundColor(Theme.expense)
+                .frame(width: 28, height: 28)
+        }
+    }
+
+    private func sourceTitle(_ source: String?) -> String {
+        switch source {
+        case "screenshot":
+            return "截图自动识图"
+        case "share":
+            return "分享识图"
+        default:
+            return "手动识图"
+        }
+    }
+
+    private func timeString(_ timestamp: Int64) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+
+    private func openDeepLinkedTaskIfReady() {
+        if let task = center.consumePendingDeepLinkIfReady() {
+            reviewingTask = task
+        }
+    }
+}

@@ -944,8 +944,10 @@ struct TransactionsView: View {
     @State private var showListPage = false
     /// 列表 / 日历 两种浏览方式（对齐 Web 的 TransactionListPageType）
     @State private var showCalendar = false
-    /// AI 识图直连流程：点入口直接拉起相册，选完图进识别页
+    /// AI 识图流程（保留用于结果确认页呈现）
     @StateObject private var aiFlow = AIReceiptFlow()
+    /// 异步识图任务中心（入口按钮/任务角标）
+    @ObservedObject private var taskCenter = RecognitionTaskCenter.shared
     /// 语音记账流程：语音页解析成功 → 结果确认页
     @StateObject private var voiceFlow = AIVoiceFlow()
     /// 汇总卡右上角「换背景图」入口
@@ -1400,8 +1402,9 @@ struct TransactionsView: View {
 
             Spacer()
 
-            // 右侧图标组：同步 + 日历（筛选/搜索入口已移入账单列表页；加号与底栏重复也移除）
+            // 右侧图标组：识图任务 + 同步 + 日历（筛选/搜索入口已移入账单列表页；加号与底栏重复也移除）
             HStack(spacing: 6) {
+                taskBarButton
                 syncBarButton
                 iconBarButton(
                     icon: "fn-calendar",
@@ -1424,6 +1427,32 @@ struct TransactionsView: View {
             }
             .ignoresSafeArea(edges: .top)
         )
+    }
+
+    /// 顶部「识图任务」入口：有排队/识别中任务时高亮并显示数量角标
+    private var taskBarButton: some View {
+        Button {
+            taskCenter.openList()
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image.homeIcon("fn-ai-scan", size: 18)
+                    .foregroundColor(taskCenter.activeCount > 0 ? Theme.brand : HomePalette.ink)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        Circle().fill(taskCenter.activeCount > 0 ? Theme.brand.opacity(0.14) : Color.primary.opacity(0.05))
+                    )
+                if taskCenter.activeCount > 0 {
+                    Text("\(taskCenter.activeCount)")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 16, minHeight: 16)
+                        .background(Capsule().fill(Theme.expense))
+                        .offset(x: 5, y: -3)
+                }
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     /// 顶部工具行的单个胶囊图标按钮
@@ -1515,7 +1544,7 @@ struct TransactionsView: View {
     private var aiEntryRow: some View {
         HStack(spacing: 12) {
             entryButton(title: "AI 识图", icon: "fn-ai-scan") {
-                aiFlow.start()
+                taskCenter.pickAndEnqueue()
             }
             entryButton(title: "语音记账", icon: "fn-voice") {
                 voiceFlow.start()
