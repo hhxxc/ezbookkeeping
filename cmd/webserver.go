@@ -110,6 +110,15 @@ func startWebServer(c *core.CliContext) error {
 	router.Use(bindMiddleware(middlewares.Recovery))
 	router.Use(corsMiddleware())
 
+	// 每个响应都附带局域网直连地址，原生 App 从任意一次成功请求即可自动发现（不依赖
+	// server_settings.js 单一路径），在家 Wi-Fi 下据此探测并自动切到局域网直连。
+	if config.LanServerUrl != "" {
+		router.Use(func(ctx *gin.Context) {
+			ctx.Header("X-Ezbookkeeping-Lan-Url", config.LanServerUrl)
+			ctx.Next()
+		})
+	}
+
 	if config.EnableGZip {
 		// Brotli：客户端 Accept-Encoding 含 br 时优先用（比 gzip 再小 15~20%），其余交给 gzip
 		router.Use(middlewares.Brotli(5))
