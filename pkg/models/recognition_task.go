@@ -29,7 +29,9 @@ type RecognitionTask struct {
 	TransactionIds   string `xorm:"TEXT"`
 	ImportedUnixTime int64  `xorm:"NOT NULL DEFAULT 0"`
 	// 人工审阅批注（识别结果有问题时记录的具体说明，用作训练素材与后续规则整理）
-	ReviewNote        string `xorm:"TEXT"`
+	ReviewNote string `xorm:"TEXT"`
+	// 用户手动撤销过本次自动入账（阻止客户端自动再次入账，需用户手动确认入账）
+	ImportUndone      bool   `xorm:"NOT NULL DEFAULT 0"`
 	Reviewed          bool   `xorm:"NOT NULL DEFAULT 0"`
 	ReviewedUnixTime  int64  `xorm:"NOT NULL DEFAULT 0"`
 	ErrorMessage      string `xorm:"VARCHAR(255)"`
@@ -57,6 +59,7 @@ type RecognitionTaskResponse struct {
 	ImportedCount    int32                             `json:"importedCount,omitempty"`
 	ReviewNote       string                            `json:"reviewNote,omitempty"`
 	Reviewed         bool                              `json:"reviewed,omitempty"`
+	ImportUndone     bool                              `json:"importUndone,omitempty"`
 	ErrorMessage     string                            `json:"errorMessage,omitempty"`
 }
 
@@ -76,6 +79,7 @@ func (t *RecognitionTask) ToRecognitionTaskResponse(transactions []*RecognizedRe
 		ImportedCount:    t.ImportedCount,
 		ReviewNote:       t.ReviewNote,
 		Reviewed:         t.Reviewed,
+		ImportUndone:     t.ImportUndone,
 		ErrorMessage:     t.ErrorMessage,
 	}
 

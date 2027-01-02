@@ -50,6 +50,11 @@ type RecognitionTaskReviewRequest struct {
 	ReviewNote string `json:"reviewNote"`
 }
 
+// RecognitionTaskUndoImportRequest represents request to undo the transactions created by a task import
+type RecognitionTaskUndoImportRequest struct {
+	TaskId int64 `json:"taskId,string" binding:"required,min=1"`
+}
+
 func (a *LargeLanguageModelsApi) isRecognitionTaskEnabled() bool {
 	config := a.CurrentConfig()
 
@@ -310,6 +315,35 @@ func (a *LargeLanguageModelsApi) RecognitionTaskReviewHandler(c *core.WebContext
 
 	if getErr != nil {
 		log.Errorf(c, "[large_language_models.RecognitionTaskReviewHandler] failed to get reviewed task \"%d\" for user \"uid:%d\", because %s", req.TaskId, uid, getErr.Error())
+		return nil, errs.ErrOperationFailed
+	}
+
+	return buildRecognitionTaskResponse(task), nil
+}
+
+// RecognitionTaskUndoImportHandler deletes transactions created by a task import and resets its imported state.
+func (a *LargeLanguageModelsApi) RecognitionTaskUndoImportHandler(c *core.WebContext) (any, *errs.Error) {
+	uid := c.GetCurrentUid()
+
+	var req RecognitionTaskUndoImportRequest
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		log.Errorf(c, "[large_language_models.RecognitionTaskUndoImportHandler] failed to bind request body for user \"uid:%d\", because %s", uid, err.Error())
+		return nil, errs.ErrParameterInvalid
+	}
+
+	if err := services.RecognitionTasks.UndoTaskImport(c, uid, req.TaskId); err != nil {
+		if !errs.IsCustomError(err) {
+			log.Errorf(c, "[large_language_models.RecognitionTaskUndoImportHandler] failed to undo import of task \"%d\" for user \"uid:%d\", because %s", req.TaskId, uid, err.Error())
+		}
+
+		return nil, errs.ErrOperationFailed
+	}
+
+	task, getErr := services.RecognitionTasks.GetTaskById(c, uid, req.TaskId)
+
+	if getErr != nil {
+		log.Errorf(c, "[large_language_models.RecognitionTaskUndoImportHandler] failed to get task \"%d\" after undo for user \"uid:%d\", because %s", req.TaskId, uid, getErr.Error())
 		return nil, errs.ErrOperationFailed
 	}
 

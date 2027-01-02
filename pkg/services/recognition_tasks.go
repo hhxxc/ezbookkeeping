@@ -1,9 +1,12 @@
 package services
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -283,10 +286,59 @@ func (s *RecognitionTaskService) MarkTaskImported(c core.Context, uid int64, tas
 		FinalResultJson:  finalResultJson,
 		TransactionIds:   transactionIdsJson,
 		ImportedUnixTime: now,
+		ImportUndone:     false,
 		UpdatedUnixTime:  now,
 	}
 
-	_, err := s.UserDataDB(uid).NewSession(c).Cols("imported", "imported_count", "final_result_json", "transaction_ids", "imported_unix_time", "updated_unix_time").
+	_, err := s.UserDataDB(uid).NewSession(c).Cols("imported", "imported_count", "final_result_json", "transaction_ids", "imported_unix_time", "import_undone", "updated_unix_time").
+		Where("uid=? AND task_id=? AND deleted=?", uid, taskId, false).Update(updateModel)
+
+	return err
+}
+
+// UndoTaskImport deletes the transactions created by the task import and resets the task's imported state.
+// Task image/result/review note are kept; import_undone prevents client auto-import from re-adding immediately.
+func (s *RecognitionTaskService) UndoTaskImport(c core.Context, uid int64, taskId int64) error {
+	task, err := s.GetTaskById(c, uid, taskId)
+
+	if err != nil {
+		return err
+	}
+
+	var transactionIds []string
+
+	if raw := strings.TrimSpace(task.TransactionIds); raw != "" {
+		if jsonErr := json.Unmarshal([]byte(raw), &transactionIds); jsonErr != nil {
+			return errs.ErrOperationFailed
+		}
+	}
+
+	for _, idStr := range transactionIds {
+		id, parseErr := strconv.ParseInt(strings.TrimSpace(idStr), 10, 64)
+
+		if parseErr != nil || id <= 0 {
+			continue
+		}
+
+		deleteErr := Transactions.DeleteTransaction(c, uid, id)
+
+		if deleteErr != nil && !errors.Is(deleteErr, errs.ErrTransactionNotFound) {
+			return deleteErr
+		}
+	}
+
+	now := time.Now().Unix()
+	updateModel := &models.RecognitionTask{
+		Imported:         false,
+		ImportedCount:    0,
+		FinalResultJson:  "",
+		TransactionIds:   "",
+		ImportedUnixTime: 0,
+		ImportUndone:     true,
+		UpdatedUnixTime:  now,
+	}
+
+	_, err = s.UserDataDB(uid).NewSession(c).Cols("imported", "imported_count", "final_result_json", "transaction_ids", "imported_unix_time", "import_undone", "updated_unix_time").
 		Where("uid=? AND task_id=? AND deleted=?", uid, taskId, false).Update(updateModel)
 
 	return err
