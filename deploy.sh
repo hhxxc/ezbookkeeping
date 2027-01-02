@@ -56,11 +56,11 @@ LLM_REQUEST_TIMEOUT="${LLM_REQUEST_TIMEOUT:-180000}"
 LLM_REQUEST_TIMEOUT_PER_MODEL="${LLM_REQUEST_TIMEOUT_PER_MODEL:-90000}"
 LLM_ROTATE_MODELS="${LLM_ROTATE_MODELS:-false}"
 
-# 异步识图任务模型：本地 Ollama 优先（慢但省 token），失败/超时自动切云端 8B 兜底
+# 异步识图任务模型：纯本地 Ollama（无云端兜底，慢但完全不消耗 token）
 TASK_LLM_PROVIDER="${TASK_LLM_PROVIDER:-ollama}"
 TASK_OLLAMA_URL="${TASK_OLLAMA_URL:-http://172.17.0.1:11434}"
 TASK_OLLAMA_MODEL="${TASK_OLLAMA_MODEL:-qwen3-vl:2b-instruct}"
-TASK_LLM_FALLBACK_MODELS="${TASK_LLM_FALLBACK_MODELS:-provider=openai_compatible,model=Qwen/Qwen3-VL-8B-Instruct,base_url=https://api.siliconflow.cn/v1}"
+TASK_LLM_FALLBACK_MODELS="${TASK_LLM_FALLBACK_MODELS:-}"
 TASK_LLM_REQUEST_TIMEOUT="${TASK_LLM_REQUEST_TIMEOUT:-1200000}"
 TASK_LLM_REQUEST_TIMEOUT_PER_MODEL="${TASK_LLM_REQUEST_TIMEOUT_PER_MODEL:-600000}"
 TASK_LLM_ROTATE_MODELS="${TASK_LLM_ROTATE_MODELS:-false}"
@@ -235,7 +235,6 @@ $DOCKER run -d \
     -e EBK_LOG_LOG_PATH="log/ezbookkeeping.log" \
     -e EBK_LOG_LOG_FILE_MAX_DAYS="90" \
     -e EBKCFP_LLM_IMAGE_RECOGNITION_OPENAI_COMPATIBLE_API_KEY="$KEY_FILE" \
-    -e EBKCFP_LLM_IMAGE_RECOGNITION_TASK_OPENAI_COMPATIBLE_API_KEY="$KEY_FILE" \
     -v "${DATA_DIR}:/ezbookkeeping/data" \
     -v "${DATA_DIR}/storage:/ezbookkeeping/storage" \
     -v "${DATA_DIR}/log:/ezbookkeeping/log" \

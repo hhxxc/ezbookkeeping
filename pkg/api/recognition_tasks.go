@@ -421,6 +421,14 @@ func describeRecognitionTaskError(err error) string {
 			return "图片中没有识别到交易信息"
 		}
 
+		if customErr.Code() == errs.ErrFailedToRequestRemoteApi.Code() {
+			return "本地识别模型未就绪或请求超时，请稍后重试"
+		}
+
+		if customErr.Code() == errs.ErrInvalidLLMProvider.Code() {
+			return "本地识别模型未配置"
+		}
+
 		if customErr.Code() == errs.ErrOperationFailed.Code() {
 			return "识别失败，请稍后重试"
 		}
