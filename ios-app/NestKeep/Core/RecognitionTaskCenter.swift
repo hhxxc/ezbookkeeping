@@ -92,6 +92,7 @@ final class RecognitionTaskCenter: ObservableObject {
         do {
             let latest = try await RecognitionTaskService.list()
             tasks = latest
+            mergeImportedCounts(from: latest)
             lastError = nil
             if latest.contains(where: { $0.isActive }) {
                 startPollingIfNeeded()
@@ -117,11 +118,40 @@ final class RecognitionTaskCenter: ObservableObject {
         }
     }
 
-    /// 标记任务已入账（从识别结果确认页成功添加交易后调用）
-    func markImported(taskId: String, count: Int) {
+    /// 标记任务已入账（从识别结果确认页成功添加交易后调用），并回写后端保存训练标签
+    func markImported(taskId: String,
+                      count: Int,
+                      transactions: [ReceiptRecognizer.Recognized],
+                      transactionIds: [String]) {
         guard count > 0 else { return }
         importedCounts[taskId] = count
         persistImportedCounts()
+
+        Task {
+            do {
+                _ = try await RecognitionTaskService.markImported(
+                    taskId: taskId,
+                    transactions: transactions,
+                    transactionIds: transactionIds
+                )
+            } catch {
+                self.lastError = "已入账，但回写训练标签失败：\(Self.describe(error))"
+            }
+        }
+    }
+
+    /// 把服务端记录的人工确认入账状态合并进本地缓存（重装/换设备也能显示已入账）
+    private func mergeImportedCounts(from latest: [RecognitionTask]) {
+        var changed = false
+        for task in latest {
+            if let serverCount = task.importedCount, serverCount > 0, importedCounts[task.taskId] != serverCount {
+                importedCounts[task.taskId] = serverCount
+                changed = true
+            }
+        }
+        if changed {
+            persistImportedCounts()
+        }
     }
 
     /// 该任务已入账的笔数（0 表示尚未入账）
@@ -160,6 +190,7 @@ final class RecognitionTaskCenter: ObservableObject {
         do {
             let latest = try await RecognitionTaskService.list()
             tasks = latest
+            mergeImportedCounts(from: latest)
             lastError = nil
             if !latest.contains(where: { $0.isActive }) {
                 stopPolling()

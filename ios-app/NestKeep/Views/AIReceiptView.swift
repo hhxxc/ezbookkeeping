@@ -14,6 +14,9 @@ final class AIReceiptViewModel: ObservableObject {
     @Published var isAdding = false
     @Published var error: String?
     @Published var results: [ReceiptRecognizer.Recognized] = []
+    /// 本页累计成功入账的最终识别结果与实际创建的交易 ID（用于回写后端训练标签）
+    private(set) var addedItems: [ReceiptRecognizer.Recognized] = []
+    private(set) var addedTransactionIds: [String] = []
     /// 勾选的识别结果（识别完成后默认全部勾选 = 默认全部添加）
     @Published var selectedIds: Set<UUID> = []
     @Published var previewImage: UIImage?
@@ -343,6 +346,13 @@ final class AIReceiptViewModel: ObservableObject {
             error = "已添加 \(success) 笔，\(failedItems.count) 笔保存失败：\(firstError ?? "")。可点结果右侧 ✎ 修正后保存"
         }
 
+        // 累计本次页面成功添加的最终结果与实际交易 ID（训练标签回写用）
+        let succeededItems = targets.filter { item in !failedItems.contains { $0.id == item.id } }
+        if !succeededItems.isEmpty {
+            addedItems.append(contentsOf: succeededItems)
+            addedTransactionIds.append(contentsOf: createdItems.map { $0.id })
+        }
+
         // 本地优先：把服务端已确认的新交易先并进本机副本，首页收到通知即可渲染，
         // 不必等 5 秒防抖后的整月网络拉取（外网隧道往返还得好几秒）。
         // 后台同步随后用服务端整月数据覆盖，最终以服务端为准。
@@ -474,8 +484,8 @@ struct AIReceiptView: View {
     /// 不用纯 @Environment(\.dismiss)：iOS 15 下 sheet 内还嵌着识别结果的编辑/金额 sheet 时，
     /// dismiss 的解析目标会退化为「最近一次 presentation」，容易关错层或关两次。
     var onClose: (() -> Void)? = nil
-    /// 成功落库后的回调（携带本次新增笔数），用于把对应识图任务标记为「已入账」
-    var onAdded: ((Int) -> Void)? = nil
+    /// 成功落库后的回调（携带本次入账笔数、最终修正后的结果、实际创建的交易 ID），用于回写任务表与训练标签
+    var onAdded: ((Int, [ReceiptRecognizer.Recognized], [String]) -> Void)? = nil
     @StateObject private var vm = AIReceiptViewModel()
     @Environment(\.dismiss) private var dismiss
     /// 落库成功提示（居中显示，短暂停留后再关闭页面）
@@ -749,13 +759,12 @@ struct AIReceiptView: View {
             Button {
                 Task {
                     let added = await vm.addSelected()
-                    if added > 0 {
-                        onAdded?(added)
-                    }
                     if added > 0 && vm.results.isEmpty {
+                        let totalAdded = vm.addedTransactionIds.count
+                        onAdded?(totalAdded, vm.addedItems, vm.addedTransactionIds)
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                         withAnimation(.easeInOut(duration: 0.15)) {
-                            addedToastText = "已添加 \(added) 笔交易"
+                            addedToastText = "已添加 \(totalAdded) 笔交易"
                         }
                         // 成功提示停留约 1.1 秒再收起，避免一闪而过看不出结果
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {

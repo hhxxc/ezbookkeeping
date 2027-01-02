@@ -48,8 +48,11 @@ struct RecognitionTasksView: View {
             .sheet(item: $reviewingTask) { task in
                 AIReceiptView(initialResults: task.transactions ?? [], onClose: {
                     reviewingTask = nil
-                }, onAdded: { count in
-                    center.markImported(taskId: task.taskId, count: count)
+                }, onAdded: { count, finalItems, transactionIds in
+                    center.markImported(taskId: task.taskId,
+                                        count: count,
+                                        transactions: finalItems,
+                                        transactionIds: transactionIds)
                 })
             }
         }

@@ -12,6 +12,8 @@ struct RecognitionTask: Codable, Identifiable, Equatable {
     let completedAt: Int64?
     let transactionCount: Int?
     let transactions: [ReceiptRecognizer.Recognized]?
+    let imported: Bool?
+    let importedCount: Int?
     let errorMessage: String?
 
     var id: String { taskId }
@@ -29,7 +31,7 @@ struct RecognitionTask: Codable, Identifiable, Equatable {
 
     /// 列表刷新时判断是否变化（transactions 不参与 Equatable 简写，用完成时间戳代替）
     private var updatedStamp: String {
-        "\(status)-\(progress)-\(completedAt ?? 0)-\(transactionCount ?? 0)-\(errorMessage ?? "")"
+        "\(status)-\(progress)-\(completedAt ?? 0)-\(transactionCount ?? 0)-\(importedCount ?? 0)-\(errorMessage ?? "")"
     }
 }
 
@@ -110,5 +112,21 @@ enum RecognitionTaskService {
         return try await APIClient.shared.request("/api/v1/llm/transactions/recognition_tasks/delete.json",
                                                   method: .POST,
                                                   body: DeleteReq(taskId: taskId))
+    }
+
+    /// 入账后回写人工确认的最终识别结果与实际创建的交易 ID（作为训练标签）
+    static func markImported(taskId: String,
+                             transactions: [ReceiptRecognizer.Recognized],
+                             transactionIds: [String]) async throws -> Bool {
+        struct MarkReq: Encodable {
+            let taskId: String
+            let transactions: [ReceiptRecognizer.Recognized]
+            let transactionIds: [String]
+        }
+        return try await APIClient.shared.request("/api/v1/llm/transactions/recognition_tasks/mark_imported.json",
+                                                  method: .POST,
+                                                  body: MarkReq(taskId: taskId,
+                                                                transactions: transactions,
+                                                                transactionIds: transactionIds))
     }
 }
