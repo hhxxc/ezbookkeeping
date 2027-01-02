@@ -26,9 +26,13 @@ labels.jsonl 每行一条任务：
     label_source      confirmed（已确认入账后的最终结果）/ model（仅模型初始结果）/ none
     transactions      标签结果数组：优先 final_result_json，否则 result_json
     transaction_ids   确认入账后实际创建的交易 ID 列表（仅 confirmed 有）
+    label_origin      标签来源：ledger（实际交易表当前值）/ task_final_result（入账回写快照）/ model
     model_result      模型初始识别结果（result_json）
     reviewed / reviewed_at / review_note
                       人工审阅批注（识别有问题时记录的问题描述，用于后续规则整理/微调）
+
+说明：confirmed 标签优先取 `transaction` 表里这些交易 ID 的**当前值**（用户在账本里改过/删过
+都会反映出来），取不到时才退回任务的 final_result_json 快照。
 """
 
 import argparse
@@ -163,8 +167,8 @@ def decode_rows(raw_rows):
     return records
 
 
-def query_via_remote_sqlite(cli, filters, nas_config):
-    sql = select_sql(build_where(filters))
+def run_remote_sql(cli, sql):
+    """在 NAS 上通过 sqlite3 执行 SQL，返回以 | 分隔的行。"""
     # base64 包一层，避免 SSH/BSD sh 引号转义问题
     import base64
     encoded_sql = base64.b64encode(sql.encode("utf-8")).decode("ascii")
@@ -178,12 +182,126 @@ def query_via_remote_sqlite(cli, filters, nas_config):
     err = stderr.read().decode("utf-8", "replace")
     if err.strip():
         print("[warn] sqlite3:", err.strip()[:300])
-    rows = []
-    for line in out.splitlines():
-        if not line.strip():
-            continue
-        rows.append(line.split("|"))
-    return decode_rows(rows)
+    return [line.split("|") for line in out.splitlines() if line.strip()]
+
+
+def query_via_remote_sqlite(cli, filters, nas_config):
+    return decode_rows(run_remote_sql(cli, select_sql(build_where(filters))))
+
+
+def collect_transaction_ids(records):
+    ids = set()
+    for record in records:
+        for tid in parse_json_array(record.get("transaction_ids", "")):
+            tid = str(tid)
+            if tid.isdigit():
+                ids.add(tid)
+    return sorted(ids, key=lambda x: int(x))
+
+
+def parse_ledger_row(parts):
+    if len(parts) < 11:
+        return None
+    return {
+        "transaction_id": str(parts[0]),
+        "type": int(parts[1]),
+        "category_id": str(parts[2]),
+        "account_id": str(parts[3]),
+        "transaction_time": int(parts[4]),
+        "utc_offset": int(parts[5]),
+        "amount": int(parts[6]),
+        "related_account_id": str(parts[7]),
+        "related_account_amount": int(parts[8]),
+        "comment": decode_hex_text(parts[9]),
+        "deleted": bool(int(parts[10])),
+        "tag_ids": [],
+    }
+
+
+def _ledger_select_sql(id_list):
+    return (
+        "SELECT transaction_id, type, category_id, account_id, transaction_time, "
+        "COALESCE(timezone_utc_offset,0), amount, COALESCE(related_account_id,0), "
+        "COALESCE(related_account_amount,0), hex(COALESCE(comment,'')), COALESCE(deleted,0) "
+        "FROM `transaction` WHERE transaction_id IN (%s)" % id_list
+    )
+
+
+def _ledger_tags_sql(id_list):
+    return (
+        "SELECT transaction_id, tag_id FROM transaction_tag_index "
+        "WHERE deleted=0 AND transaction_id IN (%s)" % id_list
+    )
+
+
+def query_transactions_remote(cli, ids):
+    """读取实际交易表当前值（用户后来在账本里修改/删除都会反映），按 transaction_id 索引。"""
+    result = {}
+    if not ids:
+        return result
+    for start in range(0, len(ids), 200):
+        chunk = ids[start:start + 200]
+        id_list = ",".join(chunk)
+        for parts in run_remote_sql(cli, _ledger_select_sql(id_list)):
+            row = parse_ledger_row(parts)
+            if row is not None:
+                result[row["transaction_id"]] = row
+        for parts in run_remote_sql(cli, _ledger_tags_sql(id_list)):
+            if len(parts) < 2 or not parts[1]:
+                continue
+            row = result.get(str(parts[0]))
+            if row is not None:
+                row["tag_ids"].append(str(parts[1]))
+    return result
+
+
+def query_transactions_local(db_path, ids):
+    result = {}
+    if not ids:
+        return result
+    conn = sqlite3.connect(db_path)
+    try:
+        for start in range(0, len(ids), 200):
+            chunk = ids[start:start + 200]
+            placeholders = ",".join("?" for _ in chunk)
+            try:
+                cur = conn.execute(_ledger_select_sql(placeholders), chunk)
+                rows = [[("" if v is None else str(v)) for v in row] for row in cur.fetchall()]
+                for parts in rows:
+                    row = parse_ledger_row(parts)
+                    if row is not None:
+                        result[row["transaction_id"]] = row
+                cur = conn.execute(_ledger_tags_sql(placeholders), chunk)
+                for parts in cur.fetchall():
+                    if len(parts) < 2 or not parts[1]:
+                        continue
+                    row = result.get(str(parts[0]))
+                    if row is not None:
+                        row["tag_ids"].append(str(parts[1]))
+            except sqlite3.OperationalError:
+                # 老库/精简库没有 transaction 表时退回任务快照标签
+                return result
+    finally:
+        conn.close()
+    return result
+
+
+def ledger_transaction_to_label(tx):
+    """把实际交易行转成与识别结果同一结构的标签。"""
+    label = {
+        "type": tx["type"],
+        "time": tx["transaction_time"],
+        "categoryId": tx["category_id"],
+        "sourceAccountId": tx["account_id"],
+        "sourceAmount": tx["amount"],
+        "tagIds": tx["tag_ids"],
+        "comment": tx["comment"] or None,
+        "transactionId": tx["transaction_id"],
+    }
+    if tx["type"] == 4:
+        label["destinationAccountId"] = tx["related_account_id"] if tx["related_account_id"] != "0" else None
+        label["destinationAmount"] = tx["related_account_amount"]
+    return label
 
 
 def query_local(db_path, filters):
@@ -204,17 +322,32 @@ def read_remote_file(cli, path):
     return data
 
 
-def build_label(record, image_rel_path):
+def build_label(record, image_rel_path, ledger_map=None):
     model_results = parse_json_array(record["result_json"])
     final_results = parse_json_array(record["final_result_json"])
     transaction_ids = parse_json_array(record["transaction_ids"])
     transaction_ids = [str(x) for x in transaction_ids]
 
-    if record["imported"] and final_results:
+    ledger_rows = []
+    if ledger_map:
+        ledger_rows = [ledger_map[tid] for tid in transaction_ids if tid in ledger_map]
+    active_rows = [row for row in ledger_rows if not row["deleted"]]
+    deleted_ids = [row["transaction_id"] for row in ledger_rows if row["deleted"]]
+
+    label_origin = None
+
+    if record["imported"] and ledger_rows:
+        # 实际交易表为准：用户入账后在账本里编辑/删除的修正都会反映到标签里
         label_source = "confirmed"
+        label_origin = "ledger"
+        transactions = [ledger_transaction_to_label(row) for row in active_rows]
+    elif record["imported"] and final_results:
+        label_source = "confirmed"
+        label_origin = "task_final_result"
         transactions = final_results
     elif model_results:
         label_source = "model"
+        label_origin = "model"
         transactions = model_results
     else:
         label_source = "none"
@@ -231,8 +364,10 @@ def build_label(record, image_rel_path):
         "imported": record["imported"],
         "imported_count": record["imported_count"],
         "label_source": label_source,
+        "label_origin": label_origin,
         "transactions": transactions,
         "transaction_ids": transaction_ids if label_source == "confirmed" else [],
+        "deleted_transaction_ids": deleted_ids,
         "model_result": model_results,
         "reviewed": record["reviewed"],
         "reviewed_at": record["reviewed_unix_time"] or None,
@@ -283,9 +418,11 @@ def main():
         if not os.path.isfile(db_path):
             raise SystemExit("db not found: %s" % db_path)
         records = query_local(db_path, filters)
+        ledger_map = query_transactions_local(db_path, collect_transaction_ids(records))
     else:
         records, cli = select_rows_remote(filters)
         images_dir = DEFAULT_REMOTE_IMAGES_DIR
+        ledger_map = query_transactions_remote(cli, collect_transaction_ids(records))
 
     out_dir = os.path.abspath(args.out)
     out_images_dir = os.path.join(out_dir, "images")
@@ -313,7 +450,7 @@ def main():
                 with open(target_path, "wb") as fh:
                     fh.write(data)
 
-            labels.append(build_label(record, "images/" + filename))
+            labels.append(build_label(record, "images/" + filename, ledger_map))
     finally:
         if cli is not None:
             cli.close()
