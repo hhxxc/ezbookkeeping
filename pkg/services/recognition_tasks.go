@@ -239,9 +239,10 @@ func (s *RecognitionTaskService) FailTask(c core.Context, taskId int64, errorMes
 	return err
 }
 
-// DeleteTask soft deletes a task and removes its stored image file.
+// DeleteTask soft deletes a task. The stored image file is intentionally kept on disk
+// (logical delete only) so uploaded images remain available as training material.
 func (s *RecognitionTaskService) DeleteTask(c core.Context, uid int64, taskId int64) error {
-	task, err := s.GetTaskById(c, uid, taskId)
+	_, err := s.GetTaskById(c, uid, taskId)
 
 	if err != nil {
 		return err
@@ -262,7 +263,7 @@ func (s *RecognitionTaskService) DeleteTask(c core.Context, uid int64, taskId in
 		return errs.ErrParameterInvalid
 	}
 
-	_ = os.Remove(s.getTaskImagePath(task))
+	// Logical delete only: keep the image file for training material.
 	return nil
 }
 
