@@ -222,6 +222,42 @@ func (a *LargeLanguageModelsApi) RecognitionTaskGetHandler(c *core.WebContext) (
 	return buildRecognitionTaskResponse(task), nil
 }
 
+// RecognitionTaskImageHandler returns the uploaded image of one recognition task of current user.
+// 走查询参数 token 鉴权（同交易图片），前端可直接用作 <img src>。
+func (a *LargeLanguageModelsApi) RecognitionTaskImageHandler(c *core.WebContext) ([]byte, string, *errs.Error) {
+	taskId, err := strconv.ParseInt(c.Param("taskId"), 10, 64)
+
+	if err != nil || taskId <= 0 {
+		return nil, "", errs.ErrParameterInvalid
+	}
+
+	uid := c.GetCurrentUid()
+	task, getErr := services.RecognitionTasks.GetTaskById(c, uid, taskId)
+
+	if getErr != nil {
+		if !errs.IsCustomError(getErr) {
+			log.Errorf(c, "[large_language_models.RecognitionTaskImageHandler] failed to get task \"%d\" for user \"uid:%d\", because %s", taskId, uid, getErr.Error())
+		}
+
+		return nil, "", errs.ErrParameterInvalid
+	}
+
+	contentType := utils.GetImageContentType(task.ImageExtension)
+
+	if contentType == "" {
+		contentType = "image/jpeg"
+	}
+
+	imageData, readErr := services.RecognitionTasks.ReadTaskImage(task)
+
+	if readErr != nil {
+		log.Errorf(c, "[large_language_models.RecognitionTaskImageHandler] failed to read image of task \"%d\" for user \"uid:%d\", because %s", taskId, uid, readErr.Error())
+		return nil, "", errs.ErrOperationFailed
+	}
+
+	return imageData, contentType, nil
+}
+
 // RecognitionTaskDeleteHandler deletes one recognition task of current user
 func (a *LargeLanguageModelsApi) RecognitionTaskDeleteHandler(c *core.WebContext) (any, *errs.Error) {
 	uid := c.GetCurrentUid()

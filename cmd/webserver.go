@@ -564,6 +564,13 @@ func startWebServer(c *core.CliContext) error {
 					apiV1Route.POST("/llm/transactions/recognition_tasks/undo_import.json", bindApi(api.LargeLanguageModels.RecognitionTaskUndoImportHandler))
 					apiV1Route.POST("/llm/transactions/parse_text.json", bindApi(api.LargeLanguageModels.ParseTransactionTextHandler))
 
+					// 识图任务原图（查询参数 token 鉴权，供 <img src> / 客户端图片加载直接访问）
+					recognitionTaskImageRoute := apiRoute.Group("/v1/llm/transactions/recognition_tasks/image")
+					recognitionTaskImageRoute.Use(bindMiddleware(middlewares.JWTAuthorizationByQueryString(config)))
+					{
+						recognitionTaskImageRoute.GET("/:taskId", bindImage(api.LargeLanguageModels.RecognitionTaskImageHandler))
+					}
+
 					if config.TransactionFromVoiceInput && config.IsASRReady() {
 						apiV1Route.POST("/llm/transactions/parse_audio.json", bindApi(api.LargeLanguageModels.ParseTransactionAudioHandler))
 					}

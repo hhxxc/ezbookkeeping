@@ -1027,5 +1027,8 @@ export default {
 
         const basePath = getBasePath();
         return basePath + '/' + relativePath + '?token=' + getCurrentToken();
+    },
+    getRecognitionTaskImageUrl(taskId: string): string {
+        return `${getBasePath()}${BASE_API_URL_PATH}/v1/llm/transactions/recognition_tasks/image/${taskId}?token=${getCurrentToken()}`;
     }
 };

@@ -21,7 +21,11 @@
                                          color="primary"
                                          @click="selectTask(task)">
                                 <template #prepend>
-                                    <v-icon :icon="getStatusIcon(task)" :color="getStatusColor(task)" />
+                                    <div class="d-flex align-center">
+                                        <v-img :src="getImageUrl(task.taskId)" width="40" height="40" cover
+                                               class="rounded me-2 flex-shrink-0" />
+                                        <v-icon :icon="getStatusIcon(task)" :color="getStatusColor(task)" />
+                                    </div>
                                 </template>
                                 <template #title>
                                     <div class="d-flex align-center">
@@ -53,6 +57,13 @@
                         <v-alert v-if="selectedTask.errorMessage" type="error" variant="tonal" density="compact" class="mb-3">
                             {{ selectedTask.errorMessage }}
                         </v-alert>
+
+                        <div class="mb-4">
+                            <div class="text-subtitle-2 mb-1">{{ tt('Uploaded Image') }}</div>
+                            <v-img :src="getImageUrl(selectedTask.taskId)" max-height="220" cover
+                                   class="rounded border image-preview" @click="showImagePreview = true" />
+                            <div class="text-caption text-medium-emphasis mt-1">{{ tt('Click image to view full size') }}</div>
+                        </div>
 
                         <div class="text-subtitle-2 mb-1">{{ tt('Recognized Result') }} ({{ transactions.length }})</div>
                         <div class="border rounded mb-4" v-if="transactions.length > 0">
@@ -111,6 +122,11 @@
         </v-card>
     </v-dialog>
 
+    <v-dialog v-model="showImagePreview" max-width="95vw">
+        <v-img v-if="selectedTask" :src="getImageUrl(selectedTask.taskId)" contain
+               class="preview-full rounded" @click="showImagePreview = false" />
+    </v-dialog>
+
     <snack-bar ref="snackbar" />
     <confirm-dialog ref="confirmDialog" />
 </template>
@@ -167,6 +183,7 @@ const deleting = ref<boolean>(false);
 const tasks = ref<RecognitionTask[]>([]);
 const selectedTaskId = ref<string | null>(null);
 const note = ref<string>('');
+const showImagePreview = ref<boolean>(false);
 
 const quickNotes: string[] = [
     'Incorrect amount',
@@ -205,6 +222,7 @@ watch(selectedTaskId, () => {
 
 watch(showState, newValue => {
     if (!newValue) {
+        showImagePreview.value = false;
         stopRefreshTimer();
     }
 });
@@ -278,6 +296,10 @@ async function loadTasks(silent: boolean = false): Promise<void> {
 
 function selectTask(task: RecognitionTask): void {
     selectedTaskId.value = task.taskId;
+}
+
+function getImageUrl(taskId: string): string {
+    return services.getRecognitionTaskImageUrl(taskId);
 }
 
 function replaceTask(updated: RecognitionTask): void {
@@ -531,5 +553,15 @@ defineExpose({
 <style scoped>
 .task-list {
     border-right: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+}
+
+.image-preview {
+    cursor: pointer;
+}
+
+.preview-full {
+    max-height: 90vh;
+    background-color: #000;
+    cursor: pointer;
 }
 </style>
