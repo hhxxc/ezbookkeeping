@@ -12,6 +12,7 @@ struct RecognitionReviewView: View {
     @State private var isUndoing = false
     @State private var showUndoConfirm = false
     @State private var errorMessage: String?
+    @State private var showImagePreview = false
     @State private var accounts: [Account] = []
     @State private var categories: [TransactionCategory] = []
 
@@ -35,6 +36,8 @@ struct RecognitionReviewView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     summaryCard
+
+                    imageSection
 
                     if !transactions.isEmpty {
                         resultSection
@@ -73,6 +76,9 @@ struct RecognitionReviewView: View {
             }
         }
         .navigationViewStyle(.stack)
+        .fullScreenCover(isPresented: $showImagePreview) {
+            RecognitionImageZoomView(url: RecognitionTaskService.imageURL(taskId: task.taskId))
+        }
         .alert("撤销本次自动入账？", isPresented: $showUndoConfirm) {
             Button("撤销并删除交易", role: .destructive) {
                 undoImport()
@@ -118,6 +124,48 @@ struct RecognitionReviewView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(UIColor.secondarySystemGroupedBackground))
         .cornerRadius(14)
+    }
+
+    private var imageSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("上传图片")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(HomePalette.ink)
+
+            Button {
+                showImagePreview = true
+            } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    CachedAsyncImage(url: RecognitionTaskService.imageURL(taskId: task.taskId)) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        ZStack {
+                            Color(UIColor.tertiarySystemGroupedBackground)
+                            Image(systemName: "photo")
+                                .font(.system(size: 26))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 220)
+                    .clipped()
+                    .cornerRadius(14)
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        Text("点击查看大图")
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color.black.opacity(0.55))
+                    .clipShape(Capsule())
+                    .padding(8)
+                }
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     private var resultSection: some View {
@@ -354,6 +402,56 @@ private extension View {
             self.scrollContentBackground(.hidden)
         } else {
             self
+        }
+    }
+}
+
+/// 识图原图全屏查看：黑底、可双指缩放（1x~4x），点右上角关闭。
+struct RecognitionImageZoomView: View {
+    let url: URL?
+    @Environment(\.dismiss) private var dismiss
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            CachedAsyncImage(url: url) { image in
+                image.resizable()
+                    .scaledToFit()
+                    .scaleEffect(scale)
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { value in
+                                scale = min(max(lastScale * value, 1), 4)
+                            }
+                            .onEnded { _ in
+                                lastScale = scale
+                            }
+                    )
+            } placeholder: {
+                ProgressView()
+                    .tint(.white)
+            }
+
+            VStack {
+                HStack {
+                    Spacer()
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Circle())
+                    }
+                    .padding(16)
+                }
+                Spacer()
+            }
         }
     }
 }

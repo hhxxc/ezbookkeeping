@@ -43,6 +43,19 @@ struct RecognitionTask: Codable, Identifiable, Equatable {
 
 /// 识图任务接口封装：上传建任务 / 列表 / 删除
 enum RecognitionTaskService {
+    /// 识图任务原图地址（查询参数 token 鉴权，供 CachedAsyncImage 直接加载）
+    static func imageURL(taskId: String) -> URL? {
+        guard let token = AuthManager.shared.token,
+              var comp = URLComponents(
+                url: AppSettings.shared.serverURL.appendingPathComponent("/api/v1/llm/transactions/recognition_tasks/image/\(taskId)"),
+                resolvingAgainstBaseURL: false
+              ) else {
+            return nil
+        }
+        comp.queryItems = [URLQueryItem(name: "token", value: token)]
+        return comp.url
+    }
+
     /// 上传图片创建任务（multipart 字段固定为 image，可多张）
     static func create(images: [Data], source: String) async throws -> [RecognitionTask] {
         let boundary = "----NestKeepTaskBoundary\(UUID().uuidString)"

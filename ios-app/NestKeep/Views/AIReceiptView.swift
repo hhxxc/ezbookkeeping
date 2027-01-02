@@ -498,6 +498,8 @@ struct AIReceiptView: View {
     var initialImages: [Data] = []
     /// 语音记账等入口预填的解析结果；非空时进页直接进确认/落库流程
     var initialResults: [ReceiptRecognizer.Recognized] = []
+    /// 从识图任务进入时的原图地址（可点击查看大图）；直接从相册选图时为空
+    var taskImageURL: URL? = nil
     /// 宿主注入的关闭动作（识别页本身就是一层 sheet，关闭同样走 UIKit 单一路径）。
     /// 不用纯 @Environment(\.dismiss)：iOS 15 下 sheet 内还嵌着识别结果的编辑/金额 sheet 时，
     /// dismiss 的解析目标会退化为「最近一次 presentation」，容易关错层或关两次。
@@ -522,6 +524,8 @@ struct AIReceiptView: View {
     /// iOS 15 上同一视图挂多个 .sheet 只有最后一次注册的有效，分开关会静默失效，
     /// 所以合并成一个 enum，按 target 分派。
     @State private var inlineEdit: InlineEditTarget?
+    /// 识图任务原图全屏预览
+    @State private var showTaskImagePreview = false
 
     var body: some View {
         NavigationView {
@@ -540,6 +544,39 @@ struct AIReceiptView: View {
                                 .font(.footnote)
                                 .foregroundColor(.secondary)
                         }
+                    } else if let taskImageURL {
+                        Button {
+                            showTaskImagePreview = true
+                        } label: {
+                            ZStack(alignment: .bottomTrailing) {
+                                CachedAsyncImage(url: taskImageURL) { image in
+                                    image.resizable().scaledToFit()
+                                } placeholder: {
+                                    ZStack {
+                                        Color(UIColor.tertiarySystemGroupedBackground)
+                                        ProgressView()
+                                    }
+                                    .frame(width: UIScreen.main.bounds.width - 32, height: 180)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(maxHeight: 240)
+                                .cornerRadius(12)
+
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    Text("点击查看大图")
+                                }
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(Color.black.opacity(0.55))
+                                .clipShape(Capsule())
+                                .padding(8)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 16)
                     }
 
                     Button {
@@ -655,6 +692,9 @@ struct AIReceiptView: View {
             }
             // iOS 15 系统导航栏安全区坑（详见项目记忆）：NavigationView 必须显式 .stack
             .navigationViewStyle(.stack)
+            .fullScreenCover(isPresented: $showTaskImagePreview) {
+                RecognitionImageZoomView(url: taskImageURL)
+            }
             .overlay(alignment: .center) {
                 if let addedToastText {
                     HStack(spacing: 8) {

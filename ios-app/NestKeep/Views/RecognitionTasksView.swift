@@ -49,7 +49,9 @@ struct RecognitionTasksView: View {
                 if center.importedCount(for: task.taskId) > 0 {
                     RecognitionReviewView(task: task)
                 } else {
-                    AIReceiptView(initialResults: task.transactions ?? [], onClose: {
+                    AIReceiptView(initialResults: task.transactions ?? [],
+                                  taskImageURL: RecognitionTaskService.imageURL(taskId: task.taskId),
+                                  onClose: {
                         reviewingTask = nil
                     }, onAdded: { count, finalItems, transactionIds in
                         center.markImported(taskId: task.taskId,
@@ -125,6 +127,20 @@ struct RecognitionTasksView: View {
     private func taskRow(_ task: RecognitionTask) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
+                CachedAsyncImage(url: RecognitionTaskService.imageURL(taskId: task.taskId)) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    ZStack {
+                        Color(UIColor.tertiarySystemGroupedBackground)
+                        Image(systemName: "photo")
+                            .font(.system(size: 13))
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .frame(width: 44, height: 44)
+                .clipped()
+                .cornerRadius(8)
+
                 statusIcon(task)
 
                 VStack(alignment: .leading, spacing: 3) {
