@@ -5,8 +5,10 @@ struct RecognitionTasksView: View {
     @ObservedObject private var center = RecognitionTaskCenter.shared
     @Environment(\.dismiss) private var dismiss
     @State private var reviewingTask: RecognitionTask?
-    /// 侧滑返回的跟手偏移量
+    /// 侧滑返回退出动画的偏移量（拖动中不逐帧更新，避免整页重绘卡顿）
     @State private var dragOffset: CGFloat = 0
+    /// 是否正在执行侧滑返回退出动画
+    @State private var isSwipingBack = false
 
     var body: some View {
         ZStack {
@@ -72,23 +74,23 @@ struct RecognitionTasksView: View {
         }
     }
 
-    /// 屏幕边缘侧滑返回（左边缘向右滑 / 右边缘向左滑均可）
+    /// 屏幕边缘侧滑返回（左边缘向右滑 / 右边缘向左滑均可）。
+    /// 拖动过程不逐帧写 @State / 重绘整页（iOS 15 上逐帧 offset 整棵 NavigationView 会明显掉帧），
+    /// 只在手势结束时一次性做 0.18s 退场动画再 dismiss，保证跟手触发顺滑。
     private var backSwipeGesture: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .onChanged { value in
-                if let dx = edgeBackTranslation(value) {
-                    dragOffset = dx
-                }
-            }
             .onEnded { value in
-                guard let dx = edgeBackTranslation(value),
-                      abs(dx) > 90 || abs(value.predictedEndTranslation.width) > 200 else {
-                    if dragOffset != 0 {
-                        withAnimation(.easeOut(duration: 0.2)) { dragOffset = 0 }
-                    }
-                    return
+                guard !isSwipingBack,
+                      let dx = edgeBackTranslation(value),
+                      abs(dx) > 60 || abs(value.predictedEndTranslation.width) > 140 else { return }
+                isSwipingBack = true
+                let width = UIScreen.main.bounds.width
+                withAnimation(.easeOut(duration: 0.18)) {
+                    dragOffset = dx > 0 ? width : -width
                 }
-                dismiss()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    dismiss()
+                }
             }
     }
 
