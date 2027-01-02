@@ -118,14 +118,22 @@ final class AppSettings: ObservableObject {
 
     /// 服务端下发的局域网地址（自动发现，无需用户手动填写）；保存在本地供离线/回前台重判
     func setDiscoveredLanServerURL(_ string: String?) {
-        let trimmed = (string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = Self.normalizeLanServerURL(trimmed) else { return }
-        if lanServerURL == url { return }
-        lanServerURL = url
-        UserDefaults.standard.set(url.absoluteString, forKey: lanKey)
-        isUsingLAN = false
-        lanProbeRetryCount = 0
-        refreshLANSelection()
+        let apply = { [weak self] in
+            guard let self else { return }
+            let trimmed = (string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = Self.normalizeLanServerURL(trimmed) else { return }
+            if self.lanServerURL == url { return }
+            self.lanServerURL = url
+            UserDefaults.standard.set(url.absoluteString, forKey: self.lanKey)
+            self.isUsingLAN = false
+            self.lanProbeRetryCount = 0
+            self.refreshLANSelection()
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
     }
 
     /// 设置/清除局域网地址（传空字符串清除）。保存后立即尝试切换。
