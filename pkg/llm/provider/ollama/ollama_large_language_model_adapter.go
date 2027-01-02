@@ -131,9 +131,11 @@ func (p *OllamaLargeLanguageModelAdapter) buildJsonRequestBody(c core.Context, u
 		}
 	}
 
-	if responseType == data.LARGE_LANGUAGE_MODEL_RESPONSE_FORMAT_JSON {
-		chatRequest.Format = "json"
-	}
+	// Do not force Ollama's structured-output `format: "json"` mode: the recognition prompt asks
+	// for a JSON array, and this constraint makes Qwen3-VL return only the first object (same
+	// issue as the forced json_object in the OpenAI compatible provider). The prompt itself
+	// already requests JSON-only output and the response parser extracts the payload.
+	_ = responseType
 
 	requestBodyBytes, err := json.Marshal(chatRequest)
 
