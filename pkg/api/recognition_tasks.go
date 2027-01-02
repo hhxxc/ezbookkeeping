@@ -44,6 +44,12 @@ type RecognitionTaskMarkImportedRequest struct {
 	TransactionIds []string        `json:"transactionIds"`
 }
 
+// RecognitionTaskReviewRequest represents the user's review note of a recognition task
+type RecognitionTaskReviewRequest struct {
+	TaskId     int64  `json:"taskId,string" binding:"required,min=1"`
+	ReviewNote string `json:"reviewNote"`
+}
+
 func (a *LargeLanguageModelsApi) isRecognitionTaskEnabled() bool {
 	config := a.CurrentConfig()
 
@@ -279,6 +285,35 @@ func (a *LargeLanguageModelsApi) RecognitionTaskMarkImportedHandler(c *core.WebC
 	}
 
 	return true, nil
+}
+
+// RecognitionTaskReviewHandler saves the user's review note (problem description) for a recognition task.
+func (a *LargeLanguageModelsApi) RecognitionTaskReviewHandler(c *core.WebContext) (any, *errs.Error) {
+	uid := c.GetCurrentUid()
+
+	var req RecognitionTaskReviewRequest
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		log.Errorf(c, "[large_language_models.RecognitionTaskReviewHandler] failed to bind request body for user \"uid:%d\", because %s", uid, err.Error())
+		return nil, errs.ErrParameterInvalid
+	}
+
+	if err := services.RecognitionTasks.UpdateTaskReview(c, uid, req.TaskId, req.ReviewNote); err != nil {
+		if !errs.IsCustomError(err) {
+			log.Errorf(c, "[large_language_models.RecognitionTaskReviewHandler] failed to save review for task \"%d\" user \"uid:%d\", because %s", req.TaskId, uid, err.Error())
+		}
+
+		return nil, errs.ErrParameterInvalid
+	}
+
+	task, getErr := services.RecognitionTasks.GetTaskById(c, uid, req.TaskId)
+
+	if getErr != nil {
+		log.Errorf(c, "[large_language_models.RecognitionTaskReviewHandler] failed to get reviewed task \"%d\" for user \"uid:%d\", because %s", req.TaskId, uid, getErr.Error())
+		return nil, errs.ErrOperationFailed
+	}
+
+	return buildRecognitionTaskResponse(task), nil
 }
 
 func buildRecognitionTaskResponse(task *models.RecognitionTask) *models.RecognitionTaskResponse {

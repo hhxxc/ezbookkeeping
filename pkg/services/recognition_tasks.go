@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/mayswind/ezbookkeeping/pkg/core"
@@ -289,6 +290,48 @@ func (s *RecognitionTaskService) MarkTaskImported(c core.Context, uid int64, tas
 		Where("uid=? AND task_id=? AND deleted=?", uid, taskId, false).Update(updateModel)
 
 	return err
+}
+
+// UpdateTaskReview saves the user's review note for a recognition task.
+// 空批注表示清除批注（reviewed 置回 false）。
+func (s *RecognitionTaskService) UpdateTaskReview(c core.Context, uid int64, taskId int64, note string) error {
+	if uid <= 0 {
+		return errs.ErrUserIdInvalid
+	}
+
+	if taskId <= 0 {
+		return errs.ErrParameterInvalid
+	}
+
+	note = strings.TrimSpace(note)
+
+	if runes := []rune(note); len(runes) > 2000 {
+		note = string(runes[:2000])
+	}
+
+	now := time.Now().Unix()
+	reviewed := note != ""
+	updateModel := &models.RecognitionTask{
+		ReviewNote:       note,
+		Reviewed:         reviewed,
+		ReviewedUnixTime: 0,
+		UpdatedUnixTime:  now,
+	}
+
+	if reviewed {
+		updateModel.ReviewedUnixTime = now
+	}
+
+	updatedRows, err := s.UserDataDB(uid).NewSession(c).Cols("review_note", "reviewed", "reviewed_unix_time", "updated_unix_time").
+		Where("uid=? AND deleted=? AND task_id=?", uid, false, taskId).Update(updateModel)
+
+	if err != nil {
+		return err
+	} else if updatedRows < 1 {
+		return errs.ErrParameterInvalid
+	}
+
+	return nil
 }
 
 // ReadTaskImage returns the stored image data of a task.

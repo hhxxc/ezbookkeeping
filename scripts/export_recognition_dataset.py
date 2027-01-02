@@ -27,6 +27,8 @@ labels.jsonl 每行一条任务：
     transactions      标签结果数组：优先 final_result_json，否则 result_json
     transaction_ids   确认入账后实际创建的交易 ID 列表（仅 confirmed 有）
     model_result      模型初始识别结果（result_json）
+    reviewed / reviewed_at / review_note
+                      人工审阅批注（识别有问题时记录的问题描述，用于后续规则整理/微调）
 """
 
 import argparse
@@ -127,7 +129,8 @@ def select_sql(where):
         "SELECT task_id, uid, deleted, status, COALESCE(source,''), COALESCE(image_extension,''), "
         "COALESCE(result_count,0), hex(COALESCE(result_json,'')), hex(COALESCE(final_result_json,'')), "
         "hex(COALESCE(transaction_ids,'')), COALESCE(imported,0), COALESCE(imported_count,0), "
-        "COALESCE(created_unix_time,0), COALESCE(completed_unix_time,0), hex(COALESCE(error_message,'')) "
+        "COALESCE(created_unix_time,0), COALESCE(completed_unix_time,0), hex(COALESCE(error_message,'')), "
+        "hex(COALESCE(review_note,'')), COALESCE(reviewed,0), COALESCE(reviewed_unix_time,0) "
         "FROM recognition_task" + where + " ORDER BY created_unix_time ASC, task_id ASC"
     )
 
@@ -135,7 +138,7 @@ def select_sql(where):
 def decode_rows(raw_rows):
     records = []
     for parts in raw_rows:
-        if len(parts) < 15:
+        if len(parts) < 18:
             continue
         records.append({
             "task_id": int(parts[0]),
@@ -153,6 +156,9 @@ def decode_rows(raw_rows):
             "created_unix_time": int(parts[12]),
             "completed_unix_time": int(parts[13]),
             "error_message": decode_hex_text(parts[14]),
+            "review_note": decode_hex_text(parts[15]),
+            "reviewed": bool(int(parts[16])),
+            "reviewed_unix_time": int(parts[17]),
         })
     return records
 
@@ -228,6 +234,9 @@ def build_label(record, image_rel_path):
         "transactions": transactions,
         "transaction_ids": transaction_ids if label_source == "confirmed" else [],
         "model_result": model_results,
+        "reviewed": record["reviewed"],
+        "reviewed_at": record["reviewed_unix_time"] or None,
+        "review_note": record["review_note"] or None,
         "error_message": record["error_message"] or None,
     }
 

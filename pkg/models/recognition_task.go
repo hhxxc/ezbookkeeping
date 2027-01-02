@@ -23,11 +23,15 @@ type RecognitionTask struct {
 	ResultCount    int32
 	ResultJson     string `xorm:"TEXT"`
 	// 人工确认入账后的最终结果与实际创建的交易 ID（训练标签用）
-	Imported          bool   `xorm:"NOT NULL DEFAULT 0"`
-	ImportedCount     int32  `xorm:"NOT NULL DEFAULT 0"`
-	FinalResultJson   string `xorm:"TEXT"`
-	TransactionIds    string `xorm:"TEXT"`
-	ImportedUnixTime  int64  `xorm:"NOT NULL DEFAULT 0"`
+	Imported         bool   `xorm:"NOT NULL DEFAULT 0"`
+	ImportedCount    int32  `xorm:"NOT NULL DEFAULT 0"`
+	FinalResultJson  string `xorm:"TEXT"`
+	TransactionIds   string `xorm:"TEXT"`
+	ImportedUnixTime int64  `xorm:"NOT NULL DEFAULT 0"`
+	// 人工审阅批注（识别结果有问题时记录的具体说明，用作训练素材与后续规则整理）
+	ReviewNote        string `xorm:"TEXT"`
+	Reviewed          bool   `xorm:"NOT NULL DEFAULT 0"`
+	ReviewedUnixTime  int64  `xorm:"NOT NULL DEFAULT 0"`
 	ErrorMessage      string `xorm:"VARCHAR(255)"`
 	ClientIp          string `xorm:"VARCHAR(39)"`
 	CreatedUnixTime   int64  `xorm:"INDEX(IDX_recognition_task_uid_deleted_created)"`
@@ -51,6 +55,8 @@ type RecognitionTaskResponse struct {
 	Transactions     []*RecognizedReceiptImageResponse `json:"transactions,omitempty"`
 	Imported         bool                              `json:"imported,omitempty"`
 	ImportedCount    int32                             `json:"importedCount,omitempty"`
+	ReviewNote       string                            `json:"reviewNote,omitempty"`
+	Reviewed         bool                              `json:"reviewed,omitempty"`
 	ErrorMessage     string                            `json:"errorMessage,omitempty"`
 }
 
@@ -68,6 +74,8 @@ func (t *RecognitionTask) ToRecognitionTaskResponse(transactions []*RecognizedRe
 		TransactionCount: t.ResultCount,
 		Imported:         t.Imported,
 		ImportedCount:    t.ImportedCount,
+		ReviewNote:       t.ReviewNote,
+		Reviewed:         t.Reviewed,
 		ErrorMessage:     t.ErrorMessage,
 	}
 
