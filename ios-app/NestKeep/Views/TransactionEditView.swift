@@ -82,6 +82,8 @@ final class TransactionEditViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var error: String?
     @Published var didSave = false
+    /// 最近一次保存成功产生的完整交易（新增为创建结果、编辑为更新结果；分期保存暂为空）
+    private(set) var lastSavedTransaction: Transaction?
     /// 保存前置校验失败计数（每次 +1）。视图据此触发一次错误触感；
     /// 用计数而非布尔值，保证连续点「保存」时每次都能重复触发
     @Published var validationFailureCount = 0
@@ -121,6 +123,7 @@ final class TransactionEditViewModel: ObservableObject {
         self.mode = mode
         self.pending = transaction
         didSave = false
+        lastSavedTransaction = nil
         error = nil
         clientSessionId = UUID().uuidString
     }
@@ -382,6 +385,7 @@ final class TransactionEditViewModel: ObservableObject {
             recordCategoryUsage()
             // 本地优先：先把新交易并进本机副本，首页/账单列表收到通知即可重渲染
             // （后台同步随后用服务端整月数据覆盖，最终以服务端为准）
+            lastSavedTransaction = createdTransactions.first
             if !createdTransactions.isEmpty {
                 LocalLedgerStore.shared.insertTransactions(createdTransactions)
             }
@@ -414,6 +418,7 @@ final class TransactionEditViewModel: ObservableObject {
 
     /// 「再记」成功后重置内容：金额/备注/图片/标签/位置/分期清空，类型/账户/分类/日期保留
     func resetForNextEntry() {
+        lastSavedTransaction = nil
         amountText = ""
         comment = ""
         pictures = []
@@ -585,13 +590,16 @@ struct TransactionEditView: View {
     @State private var amountShakeCount: CGFloat = 0
     /// 保存成功后的回调（识图页预填编辑场景：成功后从识别结果列表移除该条）
     var onSaved: (() -> Void)? = nil
+    /// 保存成功后带回产生的完整交易（识图页 ✎ 修正落库后回写训练标签用）
+    var onSavedTransaction: ((Transaction?) -> Void)? = nil
     /// 是否以 push 方式进入（详情页在其 NavigationView 栈内推入）：
     /// 顶栏左侧改为返回箭头；dismiss() 即 pop 回上一页
     var pushed: Bool = false
 
-    init(transaction: Transaction?, mode: TransactionEditMode = .add, onSaved: (() -> Void)? = nil, defaultInstallment: Bool = false, pushed: Bool = false) {
+    init(transaction: Transaction?, mode: TransactionEditMode = .add, onSaved: (() -> Void)? = nil, onSavedTransaction: ((Transaction?) -> Void)? = nil, defaultInstallment: Bool = false, pushed: Bool = false) {
         _vm = StateObject(wrappedValue: TransactionEditViewModel(transaction: transaction, mode: mode, defaultInstallment: defaultInstallment))
         self.onSaved = onSaved
+        self.onSavedTransaction = onSavedTransaction
         self.pushed = pushed
     }
 
@@ -679,8 +687,10 @@ struct TransactionEditView: View {
         .onAppear { amountReplaceNext = mode != .add }
         .onChange(of: vm.didSave) { saved in
             if saved {
+                let savedTransaction = vm.lastSavedTransaction
                 dismiss()
                 onSaved?()
+                onSavedTransaction?(savedTransaction)
                 // 立即复位：sheet(item:) 复用 VM 时，下一次保存才能再次触发本回调
                 vm.resetSaveFlag()
             }

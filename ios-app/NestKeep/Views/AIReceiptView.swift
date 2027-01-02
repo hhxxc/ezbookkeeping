@@ -378,6 +378,24 @@ final class AIReceiptViewModel: ObservableObject {
         return success
     }
 
+    /// 记录经「✎ 修正页」单独落库的交易（改为新增流程，不经过 addSelected）：
+    /// 把修正后的最终结果与实际交易 ID 计入训练标签回写列表
+    func recordCorrectedImport(_ transaction: Transaction) {
+        let item = ReceiptRecognizer.Recognized(
+            type: transaction.type,
+            time: transaction.time,
+            categoryId: transaction.categoryId,
+            sourceAccountId: transaction.sourceAccountId,
+            destinationAccountId: transaction.destinationAccountId,
+            sourceAmount: transaction.sourceAmount,
+            destinationAmount: transaction.destinationAmount,
+            tagIds: transaction.tagIds,
+            comment: transaction.comment
+        )
+        addedItems.append(item)
+        addedTransactionIds.append(transaction.id)
+    }
+
     func accountName(_ id: String?) -> String {
         guard let id = id else { return "未识别" }
         return accounts.first { $0.id == id }?.name ?? "未匹配账户"
@@ -496,6 +514,10 @@ struct AIReceiptView: View {
     @State private var editing: ReceiptRecognizer.Recognized?
     /// 编辑页保存成功后要移除的结果项（onDismiss 时清除）
     @State private var editRemoveTarget: ReceiptRecognizer.Recognized?
+    /// ✎ 修正页保存产生的实际交易（用于回写训练标签）
+    @State private var editSavedTransaction: Transaction?
+    /// 是否已通过 onAdded 回写过训练标签（避免重复）
+    @State private var didNotifyAdded = false
     /// 行内就地修改（金额 / 备注共用一个 sheet 驱动）。
     /// iOS 15 上同一视图挂多个 .sheet 只有最后一次注册的有效，分开关会静默失效，
     /// 所以合并成一个 enum，按 target 分派。
@@ -654,6 +676,10 @@ struct AIReceiptView: View {
                 // 编辑页保存成功（onSaved 回调里已记下目标）→ 从结果列表移除该条
                 guard let target = editRemoveTarget else { return }
                 editRemoveTarget = nil
+                if let saved = editSavedTransaction {
+                    editSavedTransaction = nil
+                    vm.recordCorrectedImport(saved)
+                }
                 // 最后一条识别结果也保存完了：直接收起识别页回到首页列表。
                 // 原来只移除该条，会留下一张「只有预览图 + 重新选择」的空页，用户得再点一次返回
                 if vm.results.allSatisfy({ $0.id == target.id }) {
@@ -671,6 +697,9 @@ struct AIReceiptView: View {
                     mode: .add,
                     onSaved: {
                         editRemoveTarget = item
+                    },
+                    onSavedTransaction: { saved in
+                        editSavedTransaction = saved
                     }
                 )
             }
@@ -706,6 +735,8 @@ struct AIReceiptView: View {
             // 只置标志不再写 UI 状态，确保识别任务不会往已销毁的视图回写
             .onDisappear {
                 vm.markTeardown()
+                // 兜底：若用户全部通过 ✎ 修正逐条落库（未走确认栏），关闭时也要回写任务标签
+                notifyAddedIfNeeded()
                 // 交互式下拉关闭没走 closePage：补一次健康检查，
                 // 万一转场残留也能自己恢复，不必重启 App
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
@@ -722,6 +753,13 @@ struct AIReceiptView: View {
     /// iOS 15 的 UIKit 转场会被打断并卡住，window 上留下一个全屏的过渡容器
     /// （其 view 已不在层级里，但仍挂在 root 的 presentation 链上），所有触摸被它吞掉，
     /// 连底栏和滚动都失效，只能杀 App。识别完再返回就不复现，正是这个时序差异。
+    /// 把本次成功入账（含逐条修正落库）的交易回写为任务最终标签；只通知一次
+    private func notifyAddedIfNeeded() {
+        guard !didNotifyAdded, !vm.addedTransactionIds.isEmpty else { return }
+        didNotifyAdded = true
+        onAdded?(vm.addedTransactionIds.count, vm.addedItems, vm.addedTransactionIds)
+    }
+
     private func closePage() {
         guard !isClosing else { return }
         isClosing = true
@@ -761,7 +799,7 @@ struct AIReceiptView: View {
                     let added = await vm.addSelected()
                     if added > 0 && vm.results.isEmpty {
                         let totalAdded = vm.addedTransactionIds.count
-                        onAdded?(totalAdded, vm.addedItems, vm.addedTransactionIds)
+                        notifyAddedIfNeeded()
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                         withAnimation(.easeInOut(duration: 0.15)) {
                             addedToastText = "已添加 \(totalAdded) 笔交易"
