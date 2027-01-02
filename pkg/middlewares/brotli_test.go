@@ -30,6 +30,10 @@ func newTestRouter() *gin.Engine {
 	r.GET("/api/bad", func(c *gin.Context) {
 		c.String(http.StatusBadRequest, "bad request")
 	})
+	// 模拟图片接口：c.Data 会由 gin 预设未压缩长度的 Content-Length
+	r.GET("/api/image/123", func(c *gin.Context) {
+		c.Data(http.StatusOK, "image/jpeg", bytes.Repeat([]byte("fakejpegdata"), 64))
+	})
 	return r
 }
 
@@ -120,5 +124,22 @@ func TestErrorResponseNotCompressed(t *testing.T) {
 	}
 	if w.Body.String() != "bad request" {
 		t.Fatalf("错误内容不对: %q", w.Body.String())
+	}
+}
+
+// c.Data 预设的未压缩 Content-Length 在 brotli 压缩后必须被删除，
+// 否则客户端按旧长度读响应会失败（识图任务原图缩略图加载不出来的根因）。
+func TestBrotliRemovesStaleContentLengthForBinaryData(t *testing.T) {
+	r := newTestRouter()
+	w, enc := do(t, r, "/api/image/123", "gzip, deflate, br")
+	if enc != "br" {
+		t.Fatalf("期望 Content-Encoding=br, 实际 %q", enc)
+	}
+	if cl := w.Header().Get("Content-Length"); cl != "" {
+		t.Fatalf("压缩响应不应保留未压缩的 Content-Length，实际 %q", cl)
+	}
+	want := string(bytes.Repeat([]byte("fakejpegdata"), 64))
+	if got := decode(t, "br", w.Body.String()); got != want {
+		t.Fatalf("解压后内容不对: len=%d", len(got))
 	}
 }

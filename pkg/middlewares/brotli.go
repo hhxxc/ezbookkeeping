@@ -179,6 +179,13 @@ func (b *brotliResponseWriter) Write(data []byte) (int, error) {
 		return b.ResponseWriter.Write(data)
 	}
 
+	// 压缩后字节数已变：必须删掉上游预设的 Content-Length。
+	// gin v1.12 的 render.Data（c.Data，图片/文件等二进制响应）会按未压缩长度
+	// 预设 Content-Length；brotli 压缩后长度更小，若保留旧值，客户端按旧长度
+	// 读响应会校验失败（iOS URLSession / 浏览器 <img> 报错），图片永远加载不出。
+	// 删除后由 net/http 走 chunked（或小响应自动按压缩后长度回填）。
+	b.Header().Del("Content-Length")
+
 	b.wrote = true
 	return b.writer.Write(data)
 }
