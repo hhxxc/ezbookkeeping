@@ -18,6 +18,11 @@ import Photos
 /// - **有界重试**：截图写入相册与通知/回前台之间存在竞态（assets 可能还没落盘），
 ///   第一次查不到就延时 750ms 再查一次，而不是只查一次就放弃；
 /// - **assetID 精确去重**：记录已回调过的截图 localIdentifier，避免同一张反复弹。
+/// - **剔除本 App 自身页面截图**：`userDidTakeScreenshotNotification` 只在 App 前台
+///   时送达，此时截到的是巢记自己的页面（账户/统计/年度分析等），不是消费凭证。
+///   记录这些截屏时间戳，扫相册时按 creationDate 命中即跳过并登记已处理，
+///   避免把账户余额/月结余/统计数字误识别成巨额交易（此前 18:24 账户页截图被
+///   识别成 ¥178,445.37 支出、统计页被识别成 ¥179,361.96 支出并自动入账）。
 ///
 /// ## 为什么不用 @MainActor
 /// 之前标了 @MainActor，`static let shared` 变成 MainActor 隔离的静态属性，在
@@ -55,6 +60,8 @@ final class ScreenshotWatcher: NSObject, ObservableObject {
     /// 持久化键：上次扫描时间戳、已处理截图 localIdentifier
     private let lastScanTimeKey = "nestkeep.screenshot.lastScanTime"
     private let handledIdsKey = "nestkeep.screenshot.handledIds"
+    /// 本 App 前台截屏的时间戳（用于剔除自身页面截图，跨启动持久化）
+    private let selfTakenTimesKey = "nestkeep.screenshot.selfTakenTimes"
 
     /// 静默窗口计时任务。
     private var debounceWorkItem: DispatchWorkItem?
@@ -65,10 +72,16 @@ final class ScreenshotWatcher: NSObject, ObservableObject {
     /// 已回调过的截图 localIdentifier（精确去重，跨启动持久化避免重复入队）。
     private var handledIdentifiers: Set<String> = []
 
+    /// App 前台自身截屏时间戳（秒），扫相册时用于剔除本 App 页面截图。
+    private var selfTakenTimes: [TimeInterval] = []
+
     private override init() {
         super.init()
         if let saved = UserDefaults.standard.stringArray(forKey: "nestkeep.screenshot.handledIds") {
             handledIdentifiers = Set(saved)
+        }
+        if let selfTaken = UserDefaults.standard.array(forKey: selfTakenTimesKey) as? [TimeInterval] {
+            selfTakenTimes = selfTaken
         }
         NotificationCenter.default.addObserver(
             self,
@@ -98,8 +111,25 @@ final class ScreenshotWatcher: NSObject, ObservableObject {
 
     // MARK: - 触发源
 
+    /// App 前台截屏：此时截到的是巢记自己的页面（账户/统计/年度分析等），
+    /// 不是消费凭证——只记录时间戳供扫相册时剔除，不触发收集入队。
     @objc private func handleScreenshot() {
-        scheduleDebounce()
+        let now = Date().timeIntervalSince1970
+        selfTakenTimes.append(now)
+        // 只保留回扫窗口内的记录，防止无限增长
+        let cutoff = now - maxScanWindow
+        selfTakenTimes.removeAll { $0 < cutoff }
+        if selfTakenTimes.count > 200 {
+            selfTakenTimes.removeFirst(selfTakenTimes.count - 200)
+        }
+        UserDefaults.standard.set(selfTakenTimes, forKey: selfTakenTimesKey)
+    }
+
+    /// 该时间是否落在「本 App 内截屏」窗口内（±2.5s，容忍截屏到写入相册的时间偏差）
+    private func isSelfTakenScreenshot(_ date: Date?) -> Bool {
+        guard let date, !selfTakenTimes.isEmpty else { return false }
+        let t = date.timeIntervalSince1970
+        return selfTakenTimes.contains { abs($0 - t) <= 2.5 }
     }
 
     /// 回前台：扫相册最近窗口内新增的截图，兜底「别的 App 截屏后切回」场景。
@@ -204,16 +234,28 @@ final class ScreenshotWatcher: NSObject, ObservableObject {
 
         // 收集「未处理过的」截图，按创建时间升序（连截顺序），最多 9 张
         var collected: [PHAsset] = []
+        var handledChanged = false
         assets.enumerateObjects { asset, _, stop in
             let id = asset.localIdentifier
-            if !self.handledIdentifiers.contains(id) {
-                collected.append(asset)
+            if self.handledIdentifiers.contains(id) {
+                return
             }
+            // 剔除本 App 前台截到的自身页面截图：登记为已处理，永不上传识图。
+            if self.isSelfTakenScreenshot(asset.creationDate) {
+                self.handledIdentifiers.insert(id)
+                handledChanged = true
+                return
+            }
+            collected.append(asset)
             if collected.count >= 9 {
                 stop.pointee = true
             }
         }
         collected.reverse()
+
+        if handledChanged {
+            UserDefaults.standard.set(Array(handledIdentifiers), forKey: handledIdsKey)
+        }
 
         guard !collected.isEmpty else {
             // 截图落盘竞态：第一次查不到，延时再查一次（有界重试）
