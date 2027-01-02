@@ -10,18 +10,24 @@ const (
 
 // RecognitionTask represents an async AI receipt image recognition task stored in database
 type RecognitionTask struct {
-	TaskId            int64  `xorm:"PK"`
-	Uid               int64  `xorm:"INDEX(IDX_recognition_task_uid_deleted_created) NOT NULL"`
-	Deleted           bool   `xorm:"INDEX(IDX_recognition_task_uid_deleted_created) NOT NULL"`
-	Status            uint8  `xorm:"NOT NULL"`
-	Progress          uint8  `xorm:"NOT NULL"`
-	ProgressText      string `xorm:"VARCHAR(64)"`
-	Source            string `xorm:"VARCHAR(20)"`
-	ImageExtension    string `xorm:"VARCHAR(10) NOT NULL"`
-	TimezoneOffset    int16
-	TimezoneName      string `xorm:"VARCHAR(64)"`
-	ResultCount       int32
-	ResultJson        string `xorm:"TEXT"`
+	TaskId         int64  `xorm:"PK"`
+	Uid            int64  `xorm:"INDEX(IDX_recognition_task_uid_deleted_created) NOT NULL"`
+	Deleted        bool   `xorm:"INDEX(IDX_recognition_task_uid_deleted_created) NOT NULL"`
+	Status         uint8  `xorm:"NOT NULL"`
+	Progress       uint8  `xorm:"NOT NULL"`
+	ProgressText   string `xorm:"VARCHAR(64)"`
+	Source         string `xorm:"VARCHAR(20)"`
+	ImageExtension string `xorm:"VARCHAR(10) NOT NULL"`
+	TimezoneOffset int16
+	TimezoneName   string `xorm:"VARCHAR(64)"`
+	ResultCount    int32
+	ResultJson     string `xorm:"TEXT"`
+	// 人工确认入账后的最终结果与实际创建的交易 ID（训练标签用）
+	Imported          bool   `xorm:"NOT NULL DEFAULT 0"`
+	ImportedCount     int32  `xorm:"NOT NULL DEFAULT 0"`
+	FinalResultJson   string `xorm:"TEXT"`
+	TransactionIds    string `xorm:"TEXT"`
+	ImportedUnixTime  int64  `xorm:"NOT NULL DEFAULT 0"`
 	ErrorMessage      string `xorm:"VARCHAR(255)"`
 	ClientIp          string `xorm:"VARCHAR(39)"`
 	CreatedUnixTime   int64  `xorm:"INDEX(IDX_recognition_task_uid_deleted_created)"`
@@ -43,6 +49,8 @@ type RecognitionTaskResponse struct {
 	CompletedAt      int64                             `json:"completedAt,omitempty"`
 	TransactionCount int32                             `json:"transactionCount,omitempty"`
 	Transactions     []*RecognizedReceiptImageResponse `json:"transactions,omitempty"`
+	Imported         bool                              `json:"imported,omitempty"`
+	ImportedCount    int32                             `json:"importedCount,omitempty"`
 	ErrorMessage     string                            `json:"errorMessage,omitempty"`
 }
 
@@ -58,6 +66,8 @@ func (t *RecognitionTask) ToRecognitionTaskResponse(transactions []*RecognizedRe
 		StartedAt:        t.StartedUnixTime,
 		CompletedAt:      t.CompletedUnixTime,
 		TransactionCount: t.ResultCount,
+		Imported:         t.Imported,
+		ImportedCount:    t.ImportedCount,
 		ErrorMessage:     t.ErrorMessage,
 	}
 

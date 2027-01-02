@@ -37,6 +37,13 @@ type RecognitionTaskDeleteRequest struct {
 	TaskId int64 `json:"taskId,string" binding:"required,min=1"`
 }
 
+// RecognitionTaskMarkImportedRequest represents the final human-confirmed result of an imported task
+type RecognitionTaskMarkImportedRequest struct {
+	TaskId         int64           `json:"taskId,string" binding:"required,min=1"`
+	Transactions   json.RawMessage `json:"transactions"`
+	TransactionIds []string        `json:"transactionIds"`
+}
+
 func (a *LargeLanguageModelsApi) isRecognitionTaskEnabled() bool {
 	config := a.CurrentConfig()
 
@@ -217,6 +224,57 @@ func (a *LargeLanguageModelsApi) RecognitionTaskDeleteHandler(c *core.WebContext
 
 	if err := services.RecognitionTasks.DeleteTask(c, uid, req.TaskId); err != nil {
 		log.Errorf(c, "[large_language_models.RecognitionTaskDeleteHandler] failed to delete task \"%d\" for user \"uid:%d\", because %s", req.TaskId, uid, err.Error())
+		return nil, errs.ErrOperationFailed
+	}
+
+	return true, nil
+}
+
+// RecognitionTaskMarkImportedHandler saves the final human-confirmed results and created transaction IDs after importing.
+func (a *LargeLanguageModelsApi) RecognitionTaskMarkImportedHandler(c *core.WebContext) (any, *errs.Error) {
+	uid := c.GetCurrentUid()
+
+	var req RecognitionTaskMarkImportedRequest
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		log.Errorf(c, "[large_language_models.RecognitionTaskMarkImportedHandler] failed to bind request body for user \"uid:%d\", because %s", uid, err.Error())
+		return nil, errs.ErrParameterInvalid
+	}
+
+	transactionsJson := strings.TrimSpace(string(req.Transactions))
+
+	if transactionsJson == "" {
+		transactionsJson = "[]"
+	}
+
+	if !json.Valid([]byte(transactionsJson)) {
+		return nil, errs.ErrParameterInvalid
+	}
+
+	transactionIds := req.TransactionIds
+
+	if transactionIds == nil {
+		transactionIds = []string{}
+	}
+
+	transactionIdsJson, err := json.Marshal(transactionIds)
+
+	if err != nil {
+		return nil, errs.ErrParameterInvalid
+	}
+
+	importedCount := int32(len(transactionIds))
+
+	if importedCount == 0 {
+		var parsedTransactions []json.RawMessage
+
+		if unmarshalErr := json.Unmarshal([]byte(transactionsJson), &parsedTransactions); unmarshalErr == nil {
+			importedCount = int32(len(parsedTransactions))
+		}
+	}
+
+	if err := services.RecognitionTasks.MarkTaskImported(c, uid, req.TaskId, transactionsJson, string(transactionIdsJson), importedCount); err != nil {
+		log.Errorf(c, "[large_language_models.RecognitionTaskMarkImportedHandler] failed to mark task \"%d\" imported for user \"uid:%d\", because %s", req.TaskId, uid, err.Error())
 		return nil, errs.ErrOperationFailed
 	}
 

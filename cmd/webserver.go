@@ -549,6 +549,7 @@ func startWebServer(c *core.CliContext) error {
 					apiV1Route.GET("/llm/transactions/recognition_tasks/list.json", bindApi(api.LargeLanguageModels.RecognitionTaskListHandler))
 					apiV1Route.GET("/llm/transactions/recognition_tasks/get.json", bindApi(api.LargeLanguageModels.RecognitionTaskGetHandler))
 					apiV1Route.POST("/llm/transactions/recognition_tasks/delete.json", bindApi(api.LargeLanguageModels.RecognitionTaskDeleteHandler))
+					apiV1Route.POST("/llm/transactions/recognition_tasks/mark_imported.json", bindApi(api.LargeLanguageModels.RecognitionTaskMarkImportedHandler))
 					apiV1Route.POST("/llm/transactions/parse_text.json", bindApi(api.LargeLanguageModels.ParseTransactionTextHandler))
 
 					if config.TransactionFromVoiceInput && config.IsASRReady() {

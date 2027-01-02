@@ -267,6 +267,28 @@ func (s *RecognitionTaskService) DeleteTask(c core.Context, uid int64, taskId in
 	return nil
 }
 
+// MarkTaskImported saves the human-confirmed final transactions and created transaction IDs of a task.
+func (s *RecognitionTaskService) MarkTaskImported(c core.Context, uid int64, taskId int64, finalResultJson string, transactionIdsJson string, importedCount int32) error {
+	if _, err := s.GetTaskById(c, uid, taskId); err != nil {
+		return err
+	}
+
+	now := time.Now().Unix()
+	updateModel := &models.RecognitionTask{
+		Imported:         true,
+		ImportedCount:    importedCount,
+		FinalResultJson:  finalResultJson,
+		TransactionIds:   transactionIdsJson,
+		ImportedUnixTime: now,
+		UpdatedUnixTime:  now,
+	}
+
+	_, err := s.UserDataDB(uid).NewSession(c).Cols("imported", "imported_count", "final_result_json", "transaction_ids", "imported_unix_time", "updated_unix_time").
+		Where("uid=? AND task_id=? AND deleted=?", uid, taskId, false).Update(updateModel)
+
+	return err
+}
+
 // ReadTaskImage returns the stored image data of a task.
 func (s *RecognitionTaskService) ReadTaskImage(task *models.RecognitionTask) ([]byte, error) {
 	return os.ReadFile(s.getTaskImagePath(task))
