@@ -17,7 +17,6 @@ import (
 	"github.com/mayswind/ezbookkeeping/pkg/models"
 	"github.com/mayswind/ezbookkeeping/pkg/services"
 	"github.com/mayswind/ezbookkeeping/pkg/settings"
-	"github.com/mayswind/ezbookkeeping/pkg/utils"
 )
 
 const (
@@ -121,19 +120,10 @@ func runAnalysisReportCycle(c core.Context, lastAttempt map[int64]time.Time) {
 
 	year := int32(now.Year())
 	todayKey := int32(now.Year()*10000 + int(now.Month())*100 + now.Day())
-	startTransactionTime, _, err := utils.GetTransactionTimeRangeByYearMonth(year, 1)
-
-	if err != nil {
-		log.Errorf(c, "[analysis_report_worker] failed to get year start transaction time, because %s", err.Error())
-		return
-	}
-
-	_, endTransactionTime, err := utils.GetTransactionTimeRangeByYearMonth(year, 12)
-
-	if err != nil {
-		log.Errorf(c, "[analysis_report_worker] failed to get year end transaction time, because %s", err.Error())
-		return
-	}
+	// 容器时区可能是 UTC，年度范围必须按分析时区（Asia/Shanghai）计算，
+	// 否则会漏掉元旦 00:00~08:00（+0800）的交易
+	startTransactionTime := time.Date(int(year), 1, 1, 0, 0, 0, 0, loc).Unix() * 1000
+	endTransactionTime := time.Date(int(year)+1, 1, 1, 0, 0, 0, 0, loc).Unix()*1000 - 1
 
 	userIds, err := services.AnalysisReports.GetActiveUserIds(c, startTransactionTime, endTransactionTime)
 
