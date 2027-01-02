@@ -151,10 +151,12 @@ func (s *RecognitionTaskService) ResetProcessingTasks(c core.Context) error {
 	return err
 }
 
-// ClaimNextPendingTask claims the oldest pending task for processing. Returns nil if no pending task exists.
+// ClaimNextPendingTask claims the next pending task for processing. Returns nil if no pending task exists.
+// 排队顺序：截图自动入队的任务优先级最高，其余任务按创建时间 FIFO。
 func (s *RecognitionTaskService) ClaimNextPendingTask(c core.Context) (*models.RecognitionTask, error) {
 	task := &models.RecognitionTask{}
-	has, err := s.UserDataDB(0).NewSession(c).Where("status=? AND deleted=?", models.RECOGNITION_TASK_STATUS_PENDING, false).OrderBy("created_unix_time asc, task_id asc").Get(task)
+	has, err := s.UserDataDB(0).NewSession(c).Where("status=? AND deleted=?", models.RECOGNITION_TASK_STATUS_PENDING, false).
+		OrderBy("CASE WHEN source='screenshot' THEN 0 ELSE 1 END asc, created_unix_time asc, task_id asc").Get(task)
 
 	if err != nil || !has {
 		return nil, err
