@@ -63,6 +63,7 @@ func startWebServer(c *core.CliContext) error {
 	}
 
 	api.StartRecognitionTaskWorker()
+	api.StartAnalysisReportWorker()
 
 	err = requestid.InitializeRequestIdGenerator(c, config)
 
@@ -568,6 +569,9 @@ func startWebServer(c *core.CliContext) error {
 					}
 				}
 			}
+
+			// Daily AI analysis report (yearly statistics analysis)
+			apiV1Route.GET("/llm/analysis/latest.json", bindApi(api.AnalysisReports.GetLatestHandler))
 
 			// Exchange Rates
 			apiV1Route.GET("/exchange_rates/latest.json", bindApi(api.ExchangeRates.LatestExchangeRateHandler))

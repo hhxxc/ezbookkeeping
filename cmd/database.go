@@ -197,5 +197,13 @@ func updateAllDatabaseTablesStructure(c *core.CliContext) error {
 
 	log.BootInfof(c, "[database.updateAllDatabaseTablesStructure] recognition task table maintained successfully")
 
+	err = datastore.Container.UserDataStore.SyncStructs(new(models.AnalysisReport))
+
+	if err != nil {
+		return err
+	}
+
+	log.BootInfof(c, "[database.updateAllDatabaseTablesStructure] analysis report table maintained successfully")
+
 	return nil
 }

@@ -18,4 +18,5 @@ const (
 	UUID_TYPE_TAG_GROUP        UuidType = 10
 	UUID_TYPE_BUDGET           UuidType = 11
 	UUID_TYPE_RECOGNITION_TASK UuidType = 12
+	UUID_TYPE_ANALYSIS_REPORT  UuidType = 13
 )
