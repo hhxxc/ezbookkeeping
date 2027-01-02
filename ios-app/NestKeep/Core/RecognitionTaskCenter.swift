@@ -65,10 +65,59 @@ final class RecognitionTaskCenter: ObservableObject {
         }
     }
 
+    /// 待上传批次：多来源同时入队时按优先级（截图最高）串行上传
+    private struct PendingUpload {
+        let sequence: Int
+        let images: [Data]
+        let source: String
+        let continuation: CheckedContinuation<Void, Never>
+    }
+
+    private var pendingUploads: [PendingUpload] = []
+    private var uploadSequence = 0
+    private var isProcessingUploads = false
+
+    private static func uploadPriority(_ source: String) -> Int {
+        // 截图后自动入队的上传优先级最高，先于手动选图/分享扩展上传
+        source == "screenshot" ? 0 : 1
+    }
+
     /// 创建识图任务（截屏自动入队 / 分享扩展 / 手动选图）
+    /// 同一时刻多个批次入队时按来源优先级串行上传，确保截图任务不会被别的上传压在后面
     func enqueue(images: [Data], source: String) async {
         guard !images.isEmpty else { return }
 
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            uploadSequence += 1
+            pendingUploads.append(PendingUpload(
+                sequence: uploadSequence,
+                images: images,
+                source: source,
+                continuation: continuation
+            ))
+            pendingUploads.sort { lhs, rhs in
+                let lp = Self.uploadPriority(lhs.source)
+                let rp = Self.uploadPriority(rhs.source)
+                return lp != rp ? lp < rp : lhs.sequence < rhs.sequence
+            }
+            processNextUploadIfNeeded()
+        }
+    }
+
+    private func processNextUploadIfNeeded() {
+        guard !isProcessingUploads, !pendingUploads.isEmpty else { return }
+        isProcessingUploads = true
+        let item = pendingUploads.removeFirst()
+
+        Task { @MainActor in
+            await self.performUpload(images: item.images, source: item.source)
+            item.continuation.resume()
+            self.isProcessingUploads = false
+            self.processNextUploadIfNeeded()
+        }
+    }
+
+    private func performUpload(images: [Data], source: String) async {
         lastError = nil
 
         do {

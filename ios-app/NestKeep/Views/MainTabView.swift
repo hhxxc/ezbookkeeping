@@ -196,12 +196,13 @@ struct MainTabView: View {
             }
         }
         .task {
+            // 截图补扫优先级最高：不等服务端设置/主题/更新检查等网络任务，先立刻扫相册建任务
+            screenshotWatcher.requestScan()
             await ServerSettings.shared.loadIfNeeded()
             StartupMetrics.shared.markOnce("server-settings")
             await ThemeManager.shared.syncFromCloud()
             await UpdateStore.shared.autoCheckIfNeeded()
             await taskCenter.refresh()
-            screenshotWatcher.requestScan()
         }
         // 回前台补拉服务端设置：冷启动拉取失败（隧道未就绪等）会导致
         // 「AI 识图」入口整个会话消失，回前台自愈一次。
@@ -210,6 +211,8 @@ struct MainTabView: View {
         // 同版本只弹一次横幅（updateNotifiedVersionKey），不会反复打扰
         .onChange(of: scenePhase) { phase in
             if phase == .active {
+                // 切回前台第一时间补扫新截图（优先级最高，不排在网络刷新之后）
+                screenshotWatcher.requestScan()
                 Task { await ServerSettings.shared.refreshIfNeeded() }
                 Task { await UpdateStore.shared.autoCheckIfNeeded() }
                 // iOS 15 兜底自愈：若上一次 modal 转场被打断（表现为整页点不动、只能杀 App），
