@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		65265d29ed06526ab6115053 /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5edc27394655519881da9e5e /* APIClient.swift */; };
 		816e176607c25c7aa3c16643 /* APIError.swift in Sources */ = {isa = PBXBuildFile; fileRef = b4257f9d4b69580a883dcf81 /* APIError.swift */; };
+		94623bdac73d5173a7b9e27b /* AnalysisReportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = dbd443b27a0253dc9dfbb6b6 /* AnalysisReportService.swift */; };
 		0b2005605d1c5472b26a22e8 /* AppDataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9af4b51f071a5561a028413c /* AppDataStore.swift */; };
 		e881a4f2a2be5341aedbb114 /* AppLockManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2fdae0a1a76450de9ae269a5 /* AppLockManager.swift */; };
 		4ed44fde1c345a789410f81e /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = a17a5c5a9dbe5049824c2808 /* AppSettings.swift */; };
@@ -133,6 +134,7 @@
 /* Begin PBXFileReference section */
 		5edc27394655519881da9e5e /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/APIClient.swift; sourceTree = "<group>"; };
 		b4257f9d4b69580a883dcf81 /* APIError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/APIError.swift; sourceTree = "<group>"; };
+		dbd443b27a0253dc9dfbb6b6 /* AnalysisReportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/AnalysisReportService.swift; sourceTree = "<group>"; };
 		9af4b51f071a5561a028413c /* AppDataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/AppDataStore.swift; sourceTree = "<group>"; };
 		2fdae0a1a76450de9ae269a5 /* AppLockManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/AppLockManager.swift; sourceTree = "<group>"; };
 		a17a5c5a9dbe5049824c2808 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/AppSettings.swift; sourceTree = "<group>"; };
@@ -243,6 +245,7 @@
 			children = (
 				5edc27394655519881da9e5e /* APIClient.swift */,
 				b4257f9d4b69580a883dcf81 /* APIError.swift */,
+				dbd443b27a0253dc9dfbb6b6 /* AnalysisReportService.swift */,
 				9af4b51f071a5561a028413c /* AppDataStore.swift */,
 				2fdae0a1a76450de9ae269a5 /* AppLockManager.swift */,
 				a17a5c5a9dbe5049824c2808 /* AppSettings.swift */,
@@ -463,6 +466,7 @@
 			files = (
 				65265d29ed06526ab6115053 /* APIClient.swift in Sources */,
 				816e176607c25c7aa3c16643 /* APIError.swift in Sources */,
+				94623bdac73d5173a7b9e27b /* AnalysisReportService.swift in Sources */,
 				0b2005605d1c5472b26a22e8 /* AppDataStore.swift in Sources */,
 				e881a4f2a2be5341aedbb114 /* AppLockManager.swift in Sources */,
 				4ed44fde1c345a789410f81e /* AppSettings.swift in Sources */,

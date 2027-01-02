@@ -820,6 +820,9 @@ struct YearlyAnalysisView: View {
                     overviewCard
                     monthTrendCard
                     composeCard
+                    if let report = vm.aiReport {
+                        aiReportCard(report)
+                    }
                     suggestionCard
                     allocationCard
                 }
@@ -942,6 +945,76 @@ struct YearlyAnalysisView: View {
         .shadow(color: Color.black.opacity(HomePalette.isDark ? 0.5 : 0.06), radius: 8, x: 0, y: 3)
     }
 
+    // AI 解读（后端每日本地模型闲时生成，读缓存）
+    private func aiReportCard(_ report: AnalysisReport) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Theme.brand)
+                Text("AI 解读")
+                    .font(.headline)
+                Spacer(minLength: 0)
+                Text("本地模型 · 每日闲时更新")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+            }
+
+            Text(report.summary)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundColor(HomePalette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !report.highlights.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(report.highlights.enumerated()), id: \.offset) { _, text in
+                        HStack(alignment: .top, spacing: 6) {
+                            Text("·")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(Theme.brand)
+                            Text(text)
+                                .font(.system(size: 13))
+                                .foregroundColor(HomePalette.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+
+            if !report.tips.isEmpty {
+                Divider()
+                Text("建议")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.secondary)
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(report.tips.enumerated()), id: \.offset) { _, text in
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "checkmark.circle")
+                                .font(.system(size: 11))
+                                .foregroundColor(Theme.brand)
+                                .padding(.top, 2)
+                            Text(text)
+                                .font(.system(size: 13))
+                                .foregroundColor(HomePalette.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+
+            if let date = report.reportDate, !date.isEmpty {
+                Text("生成于 \(date)")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(HomePalette.card)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: Color.black.opacity(HomePalette.isDark ? 0.5 : 0.06), radius: 8, x: 0, y: 3)
+    }
+
     // 分析与建议（规则生成）
     private var suggestionCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1047,6 +1120,8 @@ final class YearlyAnalysisViewModel: ObservableObject {
     @Published private(set) var topCategories: [CatStat] = []
     @Published private(set) var allocations: [AllocItem] = []
     @Published private(set) var suggestions: [Suggestion] = []
+    /// 后端每日闲时用本地模型生成的 AI 解读（按年缓存；未生成时为 nil）
+    @Published private(set) var aiReport: AnalysisReport?
     @Published private(set) var totalExpense: Int64 = 0
     @Published private(set) var totalIncome: Int64 = 0
 
@@ -1077,6 +1152,7 @@ final class YearlyAnalysisViewModel: ObservableObject {
         isLoading = true
         error = nil
         self.year = year
+        aiReport = nil
         let cal = Calendar.current
         guard let start = cal.date(from: DateComponents(year: year, month: 1, day: 1)),
               let end = cal.date(from: DateComponents(year: year + 1, month: 1, day: 1)) else {
@@ -1167,6 +1243,7 @@ final class YearlyAnalysisViewModel: ObservableObject {
             suggestions = Self.buildSuggestions(year: year, income: totalIncome,
                                                 expense: totalExpense,
                                                 monthly: monthly, top: topCategories)
+            aiReport = try? await AnalysisReportService.latest(year: year)
             hasData = totalExpense > 0 || totalIncome > 0
             isLoading = false
         } catch {
