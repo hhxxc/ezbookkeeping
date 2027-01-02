@@ -174,6 +174,19 @@ final class RecognitionTaskCenter: ObservableObject {
         }
     }
 
+    /// 保存审阅批注（空文本即清除），成功后用服务端返回更新本地任务
+    func saveReview(taskId: String, note: String) async -> String? {
+        do {
+            let updated = try await RecognitionTaskService.review(taskId: taskId, reviewNote: note)
+            if let idx = tasks.firstIndex(where: { $0.taskId == taskId }) {
+                tasks[idx] = updated
+            }
+            return nil
+        } catch {
+            return Self.describe(error)
+        }
+    }
+
     /// 标记任务已入账（从识别结果确认页成功添加交易后调用），并回写后端保存训练标签
     func markImported(taskId: String,
                       count: Int,

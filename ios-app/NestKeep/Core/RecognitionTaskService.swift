@@ -14,6 +14,10 @@ struct RecognitionTask: Codable, Identifiable, Equatable {
     let transactions: [ReceiptRecognizer.Recognized]?
     let imported: Bool?
     let importedCount: Int?
+    /// 人工审阅批注（识别有问题时记录的问题描述）
+    var reviewNote: String?
+    /// 是否已批注
+    var reviewed: Bool?
     let errorMessage: String?
 
     var id: String { taskId }
@@ -31,7 +35,7 @@ struct RecognitionTask: Codable, Identifiable, Equatable {
 
     /// 列表刷新时判断是否变化（transactions 不参与 Equatable 简写，用完成时间戳代替）
     private var updatedStamp: String {
-        "\(status)-\(progress)-\(completedAt ?? 0)-\(transactionCount ?? 0)-\(importedCount ?? 0)-\(errorMessage ?? "")"
+        "\(status)-\(progress)-\(completedAt ?? 0)-\(transactionCount ?? 0)-\(importedCount ?? 0)-\(reviewed ?? false)-\(reviewNote ?? "")-\(errorMessage ?? "")"
     }
 }
 
@@ -112,6 +116,17 @@ enum RecognitionTaskService {
         return try await APIClient.shared.request("/api/v1/llm/transactions/recognition_tasks/delete.json",
                                                   method: .POST,
                                                   body: DeleteReq(taskId: taskId))
+    }
+
+    /// 保存人工审阅批注（空文本即清除批注），返回更新后的任务
+    static func review(taskId: String, reviewNote: String) async throws -> RecognitionTask {
+        struct ReviewReq: Encodable {
+            let taskId: String
+            let reviewNote: String
+        }
+        return try await APIClient.shared.request("/api/v1/llm/transactions/recognition_tasks/review.json",
+                                                  method: .POST,
+                                                  body: ReviewReq(taskId: taskId, reviewNote: reviewNote))
     }
 
     /// 入账后回写人工确认的最终识别结果与实际创建的交易 ID（作为训练标签）

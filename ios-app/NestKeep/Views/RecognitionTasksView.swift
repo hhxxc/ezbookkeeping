@@ -44,14 +44,18 @@ struct RecognitionTasksView: View {
             .navigationTitle("识图任务")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $reviewingTask) { task in
-                AIReceiptView(initialResults: task.transactions ?? [], onClose: {
-                    reviewingTask = nil
-                }, onAdded: { count, finalItems, transactionIds in
-                    center.markImported(taskId: task.taskId,
-                                        count: count,
-                                        transactions: finalItems,
-                                        transactionIds: transactionIds)
-                })
+                if center.importedCount(for: task.taskId) > 0 {
+                    RecognitionReviewView(task: task)
+                } else {
+                    AIReceiptView(initialResults: task.transactions ?? [], onClose: {
+                        reviewingTask = nil
+                    }, onAdded: { count, finalItems, transactionIds in
+                        center.markImported(taskId: task.taskId,
+                                            count: count,
+                                            transactions: finalItems,
+                                            transactionIds: transactionIds)
+                    })
+                }
             }
             }
             .offset(x: dragOffset)
@@ -132,14 +136,10 @@ struct RecognitionTasksView: View {
 
                 Spacer(minLength: 0)
 
-                if task.isCompleted && center.importedCount(for: task.taskId) == 0 {
+                if task.isCompleted {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.secondary)
-                } else if task.isCompleted {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 15))
-                        .foregroundColor(Theme.brand)
                 } else if !task.isActive {
                     Button {
                         Task { await center.delete(task) }
@@ -185,6 +185,7 @@ struct RecognitionTasksView: View {
                                 .font(.system(size: 12))
                                 .foregroundColor(Theme.expense)
                         }
+                        reviewLine(task)
                     }
                 } else if center.isAutoImporting(task.taskId) {
                     HStack(spacing: 6) {
@@ -216,9 +217,28 @@ struct RecognitionTasksView: View {
         .cornerRadius(14)
         .contentShape(Rectangle())
         .onTapGesture {
-            if task.isCompleted && center.importedCount(for: task.taskId) == 0 {
+            if task.isCompleted {
                 reviewingTask = task
             }
+        }
+    }
+
+    /// 审阅批注状态 / 入口提示
+    @ViewBuilder
+    private func reviewLine(_ task: RecognitionTask) -> some View {
+        if let note = task.reviewNote, !note.isEmpty {
+            HStack(alignment: .top, spacing: 4) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 11))
+                Text("批注：\(note)")
+                    .font(.system(size: 12))
+                    .lineLimit(2)
+            }
+            .foregroundColor(.secondary)
+        } else {
+            Text("点开可查看结果并添加审阅批注")
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
         }
     }
 
