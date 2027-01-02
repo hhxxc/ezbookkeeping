@@ -1707,9 +1707,10 @@ struct TransactionsView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(primaryText)
                 // 「支出」徽标：白底 + 支出红字（图片卡上也一眼分得清收支）
+                // 文字固定用亮色模式的 #D0443F：白底上若用暗色模式的浅红会糊成一片
                 Text("支出")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(HomePalette.expense)
+                    .foregroundColor(hasBG ? Color(hex: "#D0443F") : HomePalette.expense)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(hasBG ? Color.white.opacity(0.92) : HomePalette.expenseBg)
