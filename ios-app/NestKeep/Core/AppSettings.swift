@@ -116,6 +116,18 @@ final class AppSettings: ObservableObject {
         UserDefaults.standard.set(url.absoluteString, forKey: serverKey)
     }
 
+    /// 服务端下发的局域网地址（自动发现，无需用户手动填写）；保存在本地供离线/回前台重判
+    func setDiscoveredLanServerURL(_ string: String?) {
+        let trimmed = (string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = Self.normalizeLanServerURL(trimmed) else { return }
+        if lanServerURL == url { return }
+        lanServerURL = url
+        UserDefaults.standard.set(url.absoluteString, forKey: lanKey)
+        isUsingLAN = false
+        lanProbeRetryCount = 0
+        refreshLANSelection()
+    }
+
     /// 设置/清除局域网地址（传空字符串清除）。保存后立即尝试切换。
     func setLanServerURL(_ string: String) {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)

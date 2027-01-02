@@ -93,6 +93,10 @@ final class ServerSettings: ObservableObject {
             dict[key] = value
         }
         raw = dict
+        // 服务端自动下发局域网直连地址：在家 Wi-Fi 自动走局域网，无需手动配置
+        if let lanu = dict["lanu"], !lanu.isEmpty {
+            AppSettings.shared.setDiscoveredLanServerURL(lanu)
+        }
         enableImageRecognition = isOn("llmt")
         enableTransactionPictures = isOn("p")
         enableDataExport = isOn("e")
