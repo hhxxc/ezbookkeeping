@@ -48,6 +48,11 @@ func (a *ServerSettingsApi) ServerSettingsJavascriptHandler(c *core.WebContext) 
 
 	a.appendStringSetting(builder, "op", config.OAuth2Provider)
 
+	if config.LanServerUrl != "" {
+		// 局域网直连地址（原生 App 自动发现用，无需手动配置）
+		a.appendStringSetting(builder, "lanu", config.LanServerUrl)
+	}
+
 	if config.OAuth2Provider == settings.OAuth2ProviderOIDC && config.OAuth2OIDCCustomDisplayNameConfig.Enabled {
 		a.appendMultiLanguageTipSetting(builder, "ocn", config.OAuth2OIDCCustomDisplayNameConfig)
 	}

@@ -46,6 +46,9 @@ KEY_FILE="${KEY_FILE:-}"
 RESTART_POLICY="${RESTART_POLICY:-unless-stopped}"
 # 外网入口（反代/隧道域名），留空则只输出局域网地址
 SHELL_BASE_URL="${SHELL_BASE_URL:-}"
+# 局域网直连地址（下发给原生 App 自动发现：在家 Wi-Fi 自动切局域网，不可达自动回退外网）
+# 留空则按本机默认出口网卡 IP + HOST_PORT 自动推导；也可在 deploy.local.sh 覆盖
+LAN_SERVER_URL="${LAN_SERVER_URL:-}"
 
 # 识图大模型（同步识图接口，旧客户端/网页端用）：主模型 + 备用模型
 LLM_PROVIDER="${LLM_PROVIDER:-openai_compatible}"
@@ -203,6 +206,20 @@ chown -R 1000:1000 "${DATA_DIR}/storage" 2>/dev/null || true
 mkdir -p "${DATA_DIR}/log"
 chown -R 1000:1000 "${DATA_DIR}/log" 2>/dev/null || true
 
+# 自动推导局域网直连地址（供客户端自动发现，无需手机端手动配置）
+if [ -z "$LAN_SERVER_URL" ]; then
+    LAN_IP_AUTO=$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") print $(i + 1)}' | head -1)
+
+    if [ -z "$LAN_IP_AUTO" ]; then
+        LAN_IP_AUTO=$(hostname -i 2>/dev/null | awk '{print $1}')
+    fi
+
+    if [ -n "$LAN_IP_AUTO" ] && [ "$LAN_IP_AUTO" != "::1" ]; then
+        LAN_SERVER_URL="http://${LAN_IP_AUTO}:${HOST_PORT}"
+    fi
+fi
+
+echo "==> 局域网地址（客户端自动发现）：${LAN_SERVER_URL:-未检测到}"
 echo "==> 启动新容器"
 
 $DOCKER run -d \
@@ -212,6 +229,7 @@ $DOCKER run -d \
     -e EBK_GLOBAL_MODE=production \
     -e EBK_SERVER_ENABLE_GZIP=true \
     -e EBK_SERVER_ROOT_URL="${SHELL_BASE_URL}/" \
+    -e EBK_SERVER_LAN_SERVER_URL="$LAN_SERVER_URL" \
     -e EBK_LLM_TRANSACTION_FROM_AI_IMAGE_RECOGNITION=true \
     -e EBK_LLM_IMAGE_RECOGNITION_LLM_PROVIDER="$LLM_PROVIDER" \
     -e EBK_LLM_IMAGE_RECOGNITION_OPENAI_COMPATIBLE_BASE_URL="$LLM_BASE_URL" \

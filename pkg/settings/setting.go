@@ -323,6 +323,8 @@ type Config struct {
 
 	Domain  string
 	RootUrl string
+	// 局域网直连地址（如 http://192.168.31.198:9180），下发给客户端用于在家自动切换
+	LanServerUrl string
 
 	CertFile    string
 	CertKeyFile string
@@ -713,6 +715,7 @@ func loadServerConfiguration(config *Config, configFile *ini.File, sectionName s
 
 	config.Domain = getConfigItemStringValue(configFile, sectionName, "domain", defaultDomain)
 	config.RootUrl = getConfigItemStringValue(configFile, sectionName, "root_url", defaultRootUrl)
+	config.LanServerUrl = strings.TrimRight(getConfigItemStringValue(configFile, sectionName, "lan_server_url", ""), "/")
 	config.RootUrl = strings.ReplaceAll(config.RootUrl, "%(protocol)s", string(config.Protocol))
 	config.RootUrl = strings.ReplaceAll(config.RootUrl, "%(domain)s", config.Domain)
 	config.RootUrl = strings.ReplaceAll(config.RootUrl, "%(http_port)s", strconv.Itoa(int(config.HttpPort)))
