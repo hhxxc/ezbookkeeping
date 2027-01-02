@@ -131,11 +131,19 @@ final class RecognitionTaskCenter: ObservableObject {
             let ids = Set(created.map { $0.taskId })
             tasks.removeAll { ids.contains($0.taskId) }
             tasks.insert(contentsOf: created, at: 0)
-            showList = true
+            // 只有手动选图才自动打开任务列表；截屏/分享扩展等自动入队保持静默，
+            // 进度走首页「识图任务」卡片，完成后自动入账。
+            // （此前无条件 showList=true，冷启动补扫到相册截图后整页弹出识图页，
+            // 表现为「一打开 App 就弹识图」）
+            if source == "manual" {
+                showList = true
+            }
             startPollingIfNeeded()
         } catch {
             lastError = Self.describe(error)
-            showList = true
+            if source == "manual" {
+                showList = true
+            }
         }
     }
 
