@@ -59,14 +59,19 @@ final class ServerSettings: ObservableObject {
         defer { session.finishTasksAndInvalidate() }
 
         for attempt in 0..<3 {
-            if let (data, resp) = try? await session.data(from: url),
-               let http = resp as? HTTPURLResponse, http.statusCode == 200,
-               let text = String(data: data, encoding: .utf8),
-               text.contains("EZBOOKKEEPING_SERVER_SETTINGS") {
-                parse(text)
-                loaded = true
-                lastLoadedAt = Date()
-                return
+            if let (data, resp) = try? await session.data(from: url) {
+                if let http = resp as? HTTPURLResponse,
+                   let lan = http.value(forHTTPHeaderField: "X-Ezbookkeeping-Lan-Url"), !lan.isEmpty {
+                    AppSettings.shared.setDiscoveredLanServerURL(lan)
+                }
+                if let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                   let text = String(data: data, encoding: .utf8),
+                   text.contains("EZBOOKKEEPING_SERVER_SETTINGS") {
+                    parse(text)
+                    loaded = true
+                    lastLoadedAt = Date()
+                    return
+                }
             }
             if attempt < 2 {
                 try? await Task.sleep(nanoseconds: UInt64(1_000_000_000 * (attempt + 1)))

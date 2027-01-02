@@ -92,6 +92,11 @@ struct APIClient {
         }
 
         let (data, response) = try await session.data(for: req)
+        // 任意 API 响应头都可能携带局域网直连地址：自动发现后在家自动切局域网
+        if let http = response as? HTTPURLResponse,
+           let lan = http.value(forHTTPHeaderField: "X-Ezbookkeeping-Lan-Url"), !lan.isEmpty {
+            AppSettings.shared.setDiscoveredLanServerURL(lan)
+        }
         try handleHTTPStatus(response, data: data)
 
         let decoder = JSONDecoder()
@@ -139,6 +144,11 @@ struct APIClient {
         }
 
         let (data, response) = try await session.data(for: req)
+        // 任意 API 响应头都可能携带局域网直连地址：自动发现后在家自动切局域网
+        if let http = response as? HTTPURLResponse,
+           let lan = http.value(forHTTPHeaderField: "X-Ezbookkeeping-Lan-Url"), !lan.isEmpty {
+            AppSettings.shared.setDiscoveredLanServerURL(lan)
+        }
         try handleHTTPStatus(response, data: data)
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw APIError.invalidResponse
