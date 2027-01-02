@@ -180,7 +180,8 @@ func generateAnalysisReport(c core.Context, config *settings.Config, uid int64, 
 	loc := analysisLocation()
 	reportDate := int32(now.Year()*10000 + int(now.Month())*100 + now.Day())
 
-	monthlyAmounts, err := services.Transactions.GetAccountsAndCategoriesMonthlyInflowAndOutflow(c, uid, year, 1, year, 12, nil, true, "", loc, true)
+	// noTags 必须为 false：true 的语义是「排除所有带标签的交易」，会把正常账单全部过滤掉
+	monthlyAmounts, err := services.Transactions.GetAccountsAndCategoriesMonthlyInflowAndOutflow(c, uid, year, 1, year, 12, nil, false, "", loc, true)
 
 	if err != nil {
 		return err
