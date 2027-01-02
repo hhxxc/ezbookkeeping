@@ -199,6 +199,10 @@ struct RecognitionTasksView: View {
                     Text(note)
                         .font(.system(size: 13))
                         .foregroundColor(Theme.expense)
+                } else if task.importUndone == true {
+                    Text("已撤销自动入账（\(count) 笔），点开可手动入账")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
                 } else {
                     Text("已识别 \(count) 笔交易，点开查看并入账")
                         .font(.system(size: 13))

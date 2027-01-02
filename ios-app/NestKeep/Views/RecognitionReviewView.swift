@@ -9,6 +9,8 @@ struct RecognitionReviewView: View {
 
     @State private var note: String
     @State private var isSaving = false
+    @State private var isUndoing = false
+    @State private var showUndoConfirm = false
     @State private var errorMessage: String?
     @State private var accounts: [Account] = []
     @State private var categories: [TransactionCategory] = []
@@ -24,6 +26,10 @@ struct RecognitionReviewView: View {
         task.transactions ?? []
     }
 
+    private var importedCount: Int {
+        center.importedCount(for: task.taskId)
+    }
+
     var body: some View {
         NavigationView {
             ScrollView {
@@ -35,6 +41,10 @@ struct RecognitionReviewView: View {
                     }
 
                     noteSection
+
+                    if importedCount > 0 {
+                        undoSection
+                    }
                 }
                 .padding(16)
                 .padding(.bottom, 24)
@@ -63,6 +73,14 @@ struct RecognitionReviewView: View {
             }
         }
         .navigationViewStyle(.stack)
+        .alert("撤销本次自动入账？", isPresented: $showUndoConfirm) {
+            Button("撤销并删除交易", role: .destructive) {
+                undoImport()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将删除本次自动入账的 \(importedCount) 笔交易（任务记录、图片和批注会保留）。撤销后不会再次自动入账，可在任务列表点开手动确认入账。")
+        }
         .task {
             accounts = (try? await AppDataStore.shared.getAccounts()) ?? []
             categories = (try? await AppDataStore.shared.getCategories()) ?? []
@@ -210,6 +228,52 @@ struct RecognitionReviewView: View {
             Text("批注会跟图片、最终识别结果一起保存并用于训练素材导出，后续可整理成纠错规则或微调数据。")
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
+        }
+    }
+
+    private var undoSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                showUndoConfirm = true
+            } label: {
+                HStack(spacing: 8) {
+                    if isUndoing {
+                        ProgressView().scaleEffect(0.8)
+                    } else {
+                        Image(systemName: "arrow.uturn.backward.circle")
+                    }
+                    Text(isUndoing ? "正在撤销…" : "撤销本次自动入账（删除 \(importedCount) 笔交易）")
+                        .font(.system(size: 14, weight: .semibold))
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .background(Theme.expense.opacity(0.1))
+                .foregroundColor(Theme.expense)
+                .cornerRadius(12)
+            }
+            .disabled(isUndoing)
+
+            Text("删除本次识图自动创建的账本交易，任务、图片和批注保留；撤销后不会再次自动入账，如需入账可在任务列表点开手动确认。")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+        }
+    }
+
+    private func undoImport() {
+        guard !isUndoing else { return }
+        isUndoing = true
+        errorMessage = nil
+        Task { @MainActor in
+            let error = await center.undoImport(taskId: task.taskId)
+            isUndoing = false
+            if let error {
+                errorMessage = "撤销失败：\(error)"
+            } else {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                dismiss()
+            }
         }
     }
 

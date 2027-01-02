@@ -174,6 +174,22 @@ final class RecognitionTaskCenter: ObservableObject {
         }
     }
 
+    /// 撤销该任务的自动入账：删除已创建的交易、重置入账状态并通知首页刷新
+    func undoImport(taskId: String) async -> String? {
+        do {
+            let updated = try await RecognitionTaskService.undoImport(taskId: taskId)
+            if let idx = tasks.firstIndex(where: { $0.taskId == taskId }) {
+                tasks[idx] = updated
+            }
+            importedCounts.removeValue(forKey: taskId)
+            persistImportedCounts()
+            NotificationCenter.default.post(name: .transactionsChanged, object: nil)
+            return nil
+        } catch {
+            return Self.describe(error)
+        }
+    }
+
     /// 保存审阅批注（空文本即清除），成功后用服务端返回更新本地任务
     func saveReview(taskId: String, note: String) async -> String? {
         do {
@@ -282,6 +298,7 @@ final class RecognitionTaskCenter: ObservableObject {
         for task in latest where task.isCompleted {
             let taskId = task.taskId
             guard task.imported != true,
+                  task.importUndone != true,
                   importedCounts[taskId] == nil,
                   !autoImportingIds.contains(taskId),
                   !autoImportFailedIds.contains(taskId),

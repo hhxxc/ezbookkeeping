@@ -18,6 +18,8 @@ struct RecognitionTask: Codable, Identifiable, Equatable {
     var reviewNote: String?
     /// 是否已批注
     var reviewed: Bool?
+    /// 是否已被用户撤销自动入账（撤销后不再自动入账，需手动确认）
+    var importUndone: Bool?
     let errorMessage: String?
 
     var id: String { taskId }
@@ -35,7 +37,7 @@ struct RecognitionTask: Codable, Identifiable, Equatable {
 
     /// 列表刷新时判断是否变化（transactions 不参与 Equatable 简写，用完成时间戳代替）
     private var updatedStamp: String {
-        "\(status)-\(progress)-\(completedAt ?? 0)-\(transactionCount ?? 0)-\(importedCount ?? 0)-\(reviewed ?? false)-\(reviewNote ?? "")-\(errorMessage ?? "")"
+        "\(status)-\(progress)-\(completedAt ?? 0)-\(transactionCount ?? 0)-\(importedCount ?? 0)-\(reviewed ?? false)-\(importUndone ?? false)-\(reviewNote ?? "")-\(errorMessage ?? "")"
     }
 }
 
@@ -116,6 +118,16 @@ enum RecognitionTaskService {
         return try await APIClient.shared.request("/api/v1/llm/transactions/recognition_tasks/delete.json",
                                                   method: .POST,
                                                   body: DeleteReq(taskId: taskId))
+    }
+
+    /// 撤销该任务自动入账创建的交易（删除交易并重置任务入账状态），返回更新后的任务
+    static func undoImport(taskId: String) async throws -> RecognitionTask {
+        struct UndoReq: Encodable {
+            let taskId: String
+        }
+        return try await APIClient.shared.request("/api/v1/llm/transactions/recognition_tasks/undo_import.json",
+                                                  method: .POST,
+                                                  body: UndoReq(taskId: taskId))
     }
 
     /// 保存人工审阅批注（空文本即清除批注），返回更新后的任务
