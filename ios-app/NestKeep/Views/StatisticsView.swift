@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import Foundation
 
 /// 统计页：收支总览 + 分类占比饼图 + 日收支统计（柱状/折线 × 支出/收入/全部）+ 日报表。
 /// iOS 15 没有原生 Charts 框架，图表全部用 SwiftUI Path / 几何图形自绘。
@@ -21,6 +22,8 @@ final class StatisticsViewModel: ObservableObject {
     @Published var dailyExpense: [Int64] = []
     @Published var dailyIncome: [Int64] = []
     @Published var daysInMonth: Int = 30
+    /// 周期内每个「天/月」支出占比最高的分类 id —— 环形月表花瓣配色（年模式为每个月）
+    @Published var periodTopCategoryIds: [String] = []
     /// 周期：false=按月，true=按年（对齐 Web 统计页导航栏的「月/年」分段切换）
     @Published var isYearMode = false
 
@@ -364,6 +367,7 @@ final class StatisticsViewModel: ObservableObject {
             }
             dailyExpense = exp
             dailyIncome = inc
+            periodTopCategoryIds = topCategoryPerPeriod(items: items, count: 12, monthOnly: false)
             return
         }
 
@@ -387,6 +391,33 @@ final class StatisticsViewModel: ObservableObject {
         }
         dailyExpense = exp
         dailyIncome = inc
+        periodTopCategoryIds = topCategoryPerPeriod(items: items, count: dayCount, monthOnly: true)
+    }
+
+    /// 每个「天/月」支出最多的分类 id（环形月表花瓣配色用）。
+    /// monthOnly=true 按当月每天统计；false 按全年 12 个月统计。
+    private func topCategoryPerPeriod(items: [StatisticDailyItem], count: Int, monthOnly: Bool) -> [String] {
+        var best = [String](repeating: "", count: count)
+        for d in items {
+            let idx: Int
+            if monthOnly {
+                guard d.month == month, d.day >= 1, d.day <= count else { continue }
+                idx = d.day - 1
+            } else {
+                guard d.month >= 1, d.month <= 12 else { continue }
+                idx = d.month - 1
+            }
+            var perCategory: [String: Int64] = [:]
+            for item in d.items {
+                if shouldExclude(item) { continue }
+                guard categoryType(forKey: item.categoryId ?? "0") == 2 else { continue }
+                perCategory[item.categoryId ?? "0", default: 0] += abs(item.amount)
+            }
+            if let top = perCategory.max(by: { $0.value < $1.value }) {
+                best[idx] = top.key
+            }
+        }
+        return best
     }
 
     /// 本地账户/分类过滤（用于日报表/柱状图的逐项过滤）；solo「只看」优先级最高
@@ -590,7 +621,11 @@ struct StatisticsView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     periodModePicker
-                // 本月预算进度卡：设置了总预算才显示
+                    // 环形月表：本页主视觉（每天一圈花瓣，长度=金额，颜色=当天主分类，外圈=预算）
+                    if vm.totalExpenseCents > 0 {
+                        radialMonthCard
+                    }
+                    // 本月预算进度卡：设置了总预算才显示
                 if let budget = budgetVM.budget, budget.totalAmount > 0 {
                     BudgetProgressCard(
                         totalAmount: budget.totalAmount,
@@ -890,6 +925,68 @@ struct StatisticsView: View {
             ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
         .pickerStyle(.segmented)
+    }
+
+    // MARK: - 环形月表（统计页主视觉）
+    /// 一圈花瓣 = 一个月里的每一天（年模式 = 12 个月）：花瓣长度 = 金额，颜色 = 当天主分类；
+    /// 外圈细弧 = 预算已用比例；中心 = 本期总额与日均/月均。
+    /// 原有概览卡/饼图/排行/日曲线/日报表一块不动，本卡只加在顶部做主视觉。
+    private var radialMonthCard: some View {
+        let colorMap = vm.expenseByCategory.reduce(into: [String: Color]()) { acc, stat in
+            acc[stat.id] = stat.color
+        }
+        let petalColors = vm.periodTopCategoryIds.map { colorMap[$0] ?? HomePalette.secondary }
+        let total = vm.totalExpenseCents
+        let title = vm.isYearMode ? "\(vm.year) 年支出" : "\(vm.month) 月支出"
+        // 副标题给「峰值」而不是「日均」——概览卡里已经有「日均支出」一格，重复会显得凑数
+        let peak = vm.dailyExpense.max() ?? 0
+        let subtitle = (vm.isYearMode ? "最高月 " : "最高单日 ") + AmountFormat.format(peak)
+        // 预算弧只在月模式画（年模式下的月预算与年度支出不同量纲，会误导）
+        let budgetTotal = vm.isYearMode ? 0 : (budgetVM.budget?.totalAmount ?? 0)
+        let legend = Array(vm.expenseByCategory.prefix(3))
+
+        return VStack(spacing: 12) {
+            RadialMonthChart(
+                values: vm.dailyExpense,
+                colors: petalColors,
+                title: title,
+                total: total,
+                subtitle: subtitle,
+                budgetTotal: budgetTotal > 0 ? budgetTotal : nil,
+                budgetUsed: total
+            )
+            .frame(height: 300)
+
+            // 图例：支出前 3 的分类（颜色与花瓣一致，一眼对上号）
+            if !legend.isEmpty {
+                HStack(spacing: 10) {
+                    ForEach(legend) { stat in
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(stat.color)
+                                .frame(width: 7, height: 7)
+                            Text(stat.name)
+                                .font(.system(size: 11))
+                                .foregroundColor(HomePalette.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Text("\(Int((stat.ratio * 100).rounded()))%")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(HomePalette.ink)
+                        }
+                    }
+                    if vm.expenseByCategory.count > legend.count {
+                        Text("等 \(vm.expenseByCategory.count) 类")
+                            .font(.system(size: 11))
+                            .foregroundColor(HomePalette.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(16)
+        .background(HomePalette.card)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     // MARK: - 饼图（自绘）
@@ -1382,5 +1479,104 @@ struct DailyTrendChart: View {
             }
         }
         .frame(width: width, height: height)
+    }
+}
+
+// MARK: - 环形月表组件（纯 SwiftUI Canvas 绘制，不依赖第三方图表库）
+/// 一圈花瓣：每一瓣是一天（年模式是一月）的支出，长度=金额、圆头端点、颜色=该天主分类；
+/// 外圈一道细弧表示预算已用比例；中心是本期总额与日均/月均。
+/// 与项目现有自绘图表（饼图/柱图）同一套语言：圆头端点、无网格杂线、等宽数字。
+struct RadialMonthChart: View {
+    /// 每一天/每一月的支出（分）
+    var values: [Int64]
+    /// 与 values 一一对应的花瓣颜色
+    var colors: [Color]
+    /// 中心标题（如「12 月支出」）
+    var title: String
+    /// 中心大数字（分）
+    var total: Int64
+    /// 中心副标题（如「日均 ¥205.83」）
+    var subtitle: String
+    /// 预算总额（分）；nil = 不画预算弧
+    var budgetTotal: Int64?
+    /// 已用金额（分）
+    var budgetUsed: Int64
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            // 圆心/半径一律按 geo.size 算，Canvas 与中心文字共用同一套坐标，不会错位
+            let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+
+            ZStack {
+                Canvas { context, _ in
+                    let count = values.count
+                    guard count > 0 else { return }
+
+                    let step = 360.0 / Double(count)
+                    // 内圈留大（0.26）给中心金额文字；花瓣从内圈长到 0.44；预算环在 0.47
+                    let innerRadius = side * 0.26
+                    let maxValue = max(values.max() ?? 0, 1)
+                    let petalWidth = max(2.5, side * (count > 20 ? 0.020 : 0.038))
+                    let ringRadius = side * 0.47
+                    let ringWidth = side * 0.012
+
+                    // 预算环：底圈 + 已用弧（自 12 点顺时针）
+                    if let budgetTotal, budgetTotal > 0 {
+                        var track = Path()
+                        track.addArc(center: center, radius: ringRadius,
+                                     startAngle: .degrees(0), endAngle: .degrees(360), clockwise: false)
+                        context.stroke(track, with: .color(HomePalette.divider.opacity(0.9)),
+                                       style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
+
+                        let ratio = min(1, Double(budgetUsed) / Double(budgetTotal))
+                        if ratio > 0 {
+                            var used = Path()
+                            used.addArc(center: center, radius: ringRadius,
+                                        startAngle: .degrees(-90),
+                                        endAngle: .degrees(-90 + 360 * ratio), clockwise: false)
+                            context.stroke(used, with: .color(Theme.brand),
+                                           style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
+                        }
+                    }
+
+                    // 花瓣：长度=金额比例，圆头端点；没有支出的那天只留一个淡点
+                    for i in 0..<count {
+                        let value = values[i]
+                        let angle = (Double(i) * step + step / 2 - 90) * .pi / 180
+                        let r0 = Double(innerRadius)
+                        let r1 = r0 + Double(side) * 0.20 * (Double(value) / Double(maxValue))
+                        var petal = Path()
+                        petal.move(to: CGPoint(x: center.x + CGFloat(r0 * cos(angle)),
+                                               y: center.y + CGFloat(r0 * sin(angle))))
+                        petal.addLine(to: CGPoint(x: center.x + CGFloat(r1 * cos(angle)),
+                                                y: center.y + CGFloat(r1 * sin(angle))))
+                        let petalColor = value > 0
+                            ? (i < colors.count ? colors[i] : HomePalette.secondary)
+                            : HomePalette.divider.opacity(0.5)
+                        context.stroke(petal, with: .color(petalColor),
+                                       style: StrokeStyle(lineWidth: petalWidth, lineCap: .round))
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+
+                // 中心文本
+                VStack(spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 11))
+                        .foregroundColor(HomePalette.secondary)
+                    TweenAmountText(cents: total)
+                        .font(.system(size: 20, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundColor(HomePalette.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                    Text(subtitle)
+                        .font(.system(size: 10))
+                        .foregroundColor(HomePalette.secondary)
+                }
+                .frame(width: side * 0.44)
+            }
+        }
     }
 }
