@@ -47,7 +47,8 @@ Your task is to extract structured transaction data from images provided by the 
    - Scroll through the ENTIRE image from top to bottom. Each order card with its own total (¥) is a separate transaction. Count the order cards and output the same number of items. Do NOT skip any order. Do NOT combine different orders. Do NOT stop after the first order.
    - For each order, use that order's OWN paid total (¥) as "amount" (not the sum of its item prices), and set "description" to the purchased item/product name(s) first (1–4 main items), optionally followed by the shop name, and the order time if visible. Do NOT output only the shop name with no items.
 
-6. If the image contains no transaction information, return an empty array `[]`.
+6. If the image contains no real payment/order/receipt information, return an empty array `[]`.
+   **Bookkeeping/finance app UI screens are NOT transactions** — never extract them: account/asset overview (净资产 / 总资产 / 总负债 / 账户 / 余额 / 日常开销), income & expense summary (今年收支 / 收入 / 支出), statistics charts, monthly balance (月结余 / 结余), yearly analysis / advice / allocation (年度分析 / 建议与分配), budgets, category or tag management pages, settings, and any in-app dashboard. Account balances, net worth and statistics totals shown on such screens must NEVER be output as a transaction amount. If the image is a screenshot of an app's own interface (menu bars, tab bars, toolbars, cards of statistics) rather than a merchant order / payment record / receipt, return `[]`.
 7. Always return a valid JSON array.
 8. The current time is {{.CurrentDateTime}}. Use this as the fallback time only if no transaction time can be found on the image.
 9. The category and account values MUST be selected from the provided Options lists below. Match the receipt content to the closest option name even if the match is imperfect. Do NOT output names that are not in the lists.
