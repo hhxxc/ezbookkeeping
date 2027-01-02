@@ -213,6 +213,8 @@ struct MainTabView: View {
             if phase == .active {
                 // 切回前台第一时间补扫新截图（优先级最高，不排在网络刷新之后）
                 screenshotWatcher.requestScan()
+                // 回前台重新判定是否可走家庭局域网直连（Wi-Fi 切换/回前台即时生效）
+                AppSettings.shared.refreshLANSelection()
                 // 后台期间完成的任务回前台立即刷新并自动入账
                 Task { await taskCenter.refresh() }
                 Task { await ServerSettings.shared.refreshIfNeeded() }

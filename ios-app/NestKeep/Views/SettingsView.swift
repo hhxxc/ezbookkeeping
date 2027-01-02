@@ -11,6 +11,8 @@ struct SettingsView: View {
     @State private var showLogoutConfirm = false
     @State private var showServerSheet = false
     @State private var serverDraft = ""
+    @State private var showLanSheet = false
+    @State private var lanDraft = ""
     /// 秒开模式（对齐钱迹）：打开 App 直接进记账页
     @AppStorage("nestkeep.launchToEdit") private var launchToEdit = false
 
@@ -53,13 +55,13 @@ struct SettingsView: View {
                     // 服务器地址：已登录也可查看/修改（地址脏了不必退出登录才能修，
                     // 也是排查「hostname could not be found」类问题的第一入口）
                     Button {
-                        serverDraft = settings.serverURL.absoluteString
+                        serverDraft = settings.primaryServerURL.absoluteString
                         showServerSheet = true
                     } label: {
                         HStack {
                             Label("服务器地址", systemImage: "server.rack")
                             Spacer()
-                            Text(settings.serverURL.absoluteString)
+                            Text(settings.primaryServerURL.absoluteString)
                                 .font(.footnote)
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
@@ -67,6 +69,33 @@ struct SettingsView: View {
                         }
                     }
                     .foregroundColor(.primary)
+                    // 局域网地址：在家 Wi-Fi 下自动优先走局域网直连（更快），不可达自动回退外网
+                    Button {
+                        lanDraft = settings.lanServerURL?.absoluteString ?? ""
+                        showLanSheet = true
+                    } label: {
+                        HStack {
+                            Label("局域网地址（可选）", systemImage: "wifi")
+                            Spacer()
+                            Text(settings.lanServerURL?.absoluteString ?? "未设置")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    .foregroundColor(.primary)
+                    if settings.lanServerURL != nil {
+                        HStack {
+                            Image(systemName: settings.isUsingLAN ? "checkmark.circle.fill" : "globe")
+                                .font(.footnote)
+                                .foregroundColor(settings.isUsingLAN ? Theme.brand : .secondary)
+                            Text(settings.isUsingLAN ? "当前：局域网直连" : "当前：外网地址（局域网不可达时自动回退）")
+                                .font(.footnote)
+                                .foregroundColor(settings.isUsingLAN ? Theme.brand : .secondary)
+                            Spacer(minLength: 0)
+                        }
+                    }
                 }
 
                 // 数据管理
@@ -254,6 +283,11 @@ struct SettingsView: View {
                     settings.setServerURL(newValue)
                 }
             }
+            .sheet(isPresented: $showLanSheet) {
+                LanAddressSheet(serverURL: $lanDraft) { newValue in
+                    settings.setLanServerURL(newValue)
+                }
+            }
             .confirmationDialog("确认退出登录？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
                 Button("退出登录", role: .destructive) { auth.logout() }
                 Button("取消", role: .cancel) {}
@@ -321,6 +355,51 @@ struct ServerAddressSheet: View {
             }
         }
         // 与外层一致：iOS 15 默认 DoubleColumn 在 sheet 里也会出现安全区异常
+        .navigationViewStyle(.stack)
+    }
+}
+
+/// 局域网地址编辑弹层（可留空清除）
+struct LanAddressSheet: View {
+    @Binding var serverURL: String
+    let onSave: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private var trimmed: String {
+        serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 留空表示清除；非空必须是合法 http(s) 地址
+    private var isValid: Bool {
+        trimmed.isEmpty || AppSettings.normalizeLanServerURL(trimmed) != nil
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(footer: Text("在家里的 Wi-Fi 下，如果该地址可达会自动优先使用局域网直连（更快）；离开家或连接失败时自动回退到上面的服务器地址。留空保存即关闭。例：http://192.168.31.198:9180")) {
+                    TextField("http://192.168.x.x:9180", text: $serverURL)
+                        .keyboardType(.URL)
+                        .textContentType(.URL)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                }
+            }
+            .navigationTitle("局域网地址")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        onSave(trimmed)
+                        dismiss()
+                    }
+                    .disabled(!isValid)
+                }
+            }
+        }
         .navigationViewStyle(.stack)
     }
 }

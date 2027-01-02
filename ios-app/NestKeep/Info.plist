@@ -89,7 +89,12 @@
     <dict>
         <key>NSAllowsArbitraryLoads</key>
         <false/>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
     </dict>
+    <!-- 局域网直连：在家 Wi-Fi 下直接访问局域网服务器（明文 http + 私有 IP） -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>用于在家里的 Wi-Fi 下直接连接局域网中的巢记服务器，加快访问速度。</string>
     <!-- 应用锁：使用 Face ID 解锁时需要声明用途，否则系统会直接拒绝评估 -->
     <key>NSFaceIDUsageDescription</key>
     <string>用于快速解锁「巢记」，解锁后即可查看你的账目数据。</string>

@@ -53,7 +53,7 @@ struct LoginView: View {
             .navigationBarHidden(true)
             .onAppear {
                 if serverText.isEmpty {
-                    serverText = settings.serverURL.absoluteString
+                    serverText = settings.primaryServerURL.absoluteString
                 }
             }
         }
