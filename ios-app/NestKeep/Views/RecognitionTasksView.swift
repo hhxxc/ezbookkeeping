@@ -5,9 +5,13 @@ struct RecognitionTasksView: View {
     @ObservedObject private var center = RecognitionTaskCenter.shared
     @Environment(\.dismiss) private var dismiss
     @State private var reviewingTask: RecognitionTask?
+    /// 侧滑返回的跟手偏移量
+    @State private var dragOffset: CGFloat = 0
 
     var body: some View {
-        NavigationView {
+        ZStack {
+            Color(UIColor.systemGroupedBackground).ignoresSafeArea()
+            NavigationView {
             ScrollView {
                 VStack(spacing: 12) {
                     if let error = center.lastError, !error.isEmpty {
@@ -39,12 +43,6 @@ struct RecognitionTasksView: View {
             .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("识图任务")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { dismiss() }
-                        .foregroundColor(Theme.brand)
-                }
-            }
             .sheet(item: $reviewingTask) { task in
                 AIReceiptView(initialResults: task.transactions ?? [], onClose: {
                     reviewingTask = nil
@@ -55,6 +53,9 @@ struct RecognitionTasksView: View {
                                         transactionIds: transactionIds)
                 })
             }
+            }
+            .offset(x: dragOffset)
+            .simultaneousGesture(backSwipeGesture)
         }
         .onAppear {
             Task {
@@ -65,6 +66,37 @@ struct RecognitionTasksView: View {
         .onReceive(center.$tasks) { _ in
             openDeepLinkedTaskIfReady()
         }
+    }
+
+    /// 屏幕边缘侧滑返回（左边缘向右滑 / 右边缘向左滑均可）
+    private var backSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .onChanged { value in
+                if let dx = edgeBackTranslation(value) {
+                    dragOffset = dx
+                }
+            }
+            .onEnded { value in
+                guard let dx = edgeBackTranslation(value),
+                      abs(dx) > 90 || abs(value.predictedEndTranslation.width) > 200 else {
+                    if dragOffset != 0 {
+                        withAnimation(.easeOut(duration: 0.2)) { dragOffset = 0 }
+                    }
+                    return
+                }
+                dismiss()
+            }
+    }
+
+    /// 仅在左右边缘起手且水平位移占优时认定为侧滑返回，避免和列表纵向滚动冲突
+    private func edgeBackTranslation(_ value: DragGesture.Value) -> CGFloat? {
+        let width = UIScreen.main.bounds.width
+        let dx = value.translation.width
+        let dy = value.translation.height
+        guard abs(dx) > abs(dy) else { return nil }
+        if value.startLocation.x <= 34 && dx > 0 { return dx }
+        if value.startLocation.x >= width - 34 && dx < 0 { return dx }
+        return nil
     }
 
     private var emptyState: some View {
