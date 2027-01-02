@@ -1175,6 +1175,9 @@ struct TransactionsView: View {
                         // 两入口并排一行（原两张全宽卡纵向堆叠把语音卡压到底栏下）
                         aiEntryRow
                             .padding(.top, 12)
+
+                        taskOverviewCard
+                            .padding(.top, 10)
                     }
                     // 首拉结束时的 un-redact 用轻动画过渡（布局不变，只有占位条→真内容）
                     .animation(.easeOut(duration: 0.3), value: vm.hasLoadedOnce)
@@ -1549,6 +1552,94 @@ struct TransactionsView: View {
             entryButton(title: "语音记账", icon: "fn-voice") {
                 voiceFlow.start()
             }
+        }
+    }
+
+    /// 首页「识图任务」卡片：常驻显示任务列表入口与最近任务进度，避免入口太隐蔽
+    private var taskOverviewCard: some View {
+        Button {
+            taskCenter.openList()
+        } label: {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 8) {
+                    Image.homeIcon("fn-ai-scan", size: 16)
+                        .foregroundColor(Theme.brand)
+                    Text("识图任务")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(HomePalette.ink)
+                    if taskCenter.activeCount > 0 {
+                        Text("\(taskCenter.activeCount) 个识别中")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(Theme.brand)
+                    }
+                    Spacer(minLength: 0)
+                    Text("查看全部")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.secondary)
+                }
+
+                if taskCenter.tasks.isEmpty {
+                    Text("截图后回到巢记会自动创建识图任务，识别进度和结果都在这里查看")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    ForEach(Array(taskCenter.tasks.prefix(2)), id: \.taskId) { task in
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(taskColor(task))
+                                .frame(width: 7, height: 7)
+                            Text(taskSourceTitle(task.source))
+                                .font(.system(size: 12))
+                                .foregroundColor(HomePalette.ink)
+                            Spacer(minLength: 0)
+                            if task.isActive {
+                                ProgressView(value: Double(task.progress), total: 100)
+                                    .progressViewStyle(.linear)
+                                    .tint(Theme.brand)
+                                    .frame(width: 72)
+                                Text("\(task.progress)%")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundColor(Theme.brand)
+                                    .frame(width: 34, alignment: .trailing)
+                            } else if task.isCompleted {
+                                Text("已识别 \(task.transactionCount ?? task.transactions?.count ?? 0) 笔")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(Theme.brand)
+                            } else {
+                                Text("识别失败")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(Theme.expense)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(HomePalette.card)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func taskColor(_ task: RecognitionTask) -> Color {
+        if task.isCompleted { return Theme.brand }
+        if task.isFailed { return Theme.expense }
+        return .orange
+    }
+
+    private func taskSourceTitle(_ source: String?) -> String {
+        switch source {
+        case "screenshot": return "截图自动识图"
+        case "share": return "分享识图"
+        default: return "手动识图"
         }
     }
 

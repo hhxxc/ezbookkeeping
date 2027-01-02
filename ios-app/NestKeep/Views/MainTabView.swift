@@ -160,8 +160,8 @@ struct MainTabView: View {
         .modifier(AIVoiceFlowModifier(flow: voiceFlow, onResultsDismiss: {
             NotificationCenter.default.post(name: .transactionsChanged, object: nil)
         }))
-        // 识图任务列表（进度条/完成结果/失败原因；Bark 推送点击也走这里）
-        .sheet(isPresented: $taskCenter.showList) {
+        // 识图任务列表：整页呈现（不使用 sheet 抽屉样式）
+        .fullScreenCover(isPresented: $taskCenter.showList) {
             RecognitionTasksView()
         }
         .sheet(isPresented: $showTemplates) {
