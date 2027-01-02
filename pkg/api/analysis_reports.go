@@ -222,8 +222,11 @@ func generateAnalysisReport(c core.Context, config *settings.Config, uid int64, 
 	}
 
 	if totalIncome <= 0 && totalExpense <= 0 {
+		log.Warnf(c, "[analysis_report_worker] no income/expense data for user \"uid:%d\" in %d, skip generating", uid, year)
 		return nil
 	}
+
+	log.Infof(c, "[analysis_report_worker] stats ready for user \"uid:%d\" in %d: income=%d expense=%d", uid, year, totalIncome, totalExpense)
 
 	categories, _ := services.TransactionCategories.GetAllCategoriesByUid(c, uid, 0, -1)
 	categoryNames := make(map[int64]string)
@@ -278,6 +281,8 @@ func generateAnalysisReport(c core.Context, config *settings.Config, uid int64, 
 	var highlights []string
 	var tips []string
 	var lastErr error
+
+	log.Infof(c, "[analysis_report_worker] prompting model for user \"uid:%d\" (%d chars)", uid, len(userPrompt))
 
 	for attempt := 0; attempt < analysisReportMaxAttempts; attempt++ {
 		llmResponse, callErr := llm.Container.GetJsonResponseByAIRecognitionTaskModel(c, uid, config, llmRequest)

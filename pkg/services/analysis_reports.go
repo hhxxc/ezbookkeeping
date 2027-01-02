@@ -106,7 +106,9 @@ func (s *AnalysisReportService) SaveReport(c core.Context, uid int64, year int32
 // GetActiveUserIds returns distinct user ids who have income/expense transactions within the given transaction time range.
 func (s *AnalysisReportService) GetActiveUserIds(c core.Context, minTransactionTime int64, maxTransactionTime int64) ([]int64, error) {
 	sql := "SELECT DISTINCT uid FROM `transaction` WHERE deleted=0 AND type IN (2,3) AND transaction_time>=? AND transaction_time<=?"
-	rows, err := s.UserDataDB(0).NewSession(c).QueryString(sql, minTransactionTime, maxTransactionTime)
+	sess := s.UserDataDB(0).NewSession(c)
+	defer sess.Close()
+	rows, err := sess.QueryString(sql, minTransactionTime, maxTransactionTime)
 	if err != nil {
 		return nil, err
 	}
