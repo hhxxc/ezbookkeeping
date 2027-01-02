@@ -172,6 +172,7 @@ import type {
     UserApplicationCloudSettingsUpdateRequest
 } from '@/models/user_app_cloud_setting.ts';
 import type {
+    RecognitionTask,
     RecognizedReceiptImageResponses
 } from '@/models/large_language_model.ts';
 
@@ -871,6 +872,29 @@ export default {
             timeout: DEFAULT_LLM_API_TIMEOUT,
             cancelableUuid: cancelableUuid
         } as ApiRequestConfig);
+    },
+    getRecognitionTasks: ({ limit }: { limit?: number } = {}): ApiResponsePromise<RecognitionTask[]> => {
+        const query = limit ? '?limit=' + limit : '';
+        return axios.get<ApiResponse<RecognitionTask[]>>('v1/llm/transactions/recognition_tasks/list.json' + query);
+    },
+    getRecognitionTask: ({ taskId }: { taskId: string }): ApiResponsePromise<RecognitionTask> => {
+        return axios.get<ApiResponse<RecognitionTask>>('v1/llm/transactions/recognition_tasks/get.json?taskId=' + taskId);
+    },
+    reviewRecognitionTask: ({ taskId, reviewNote }: { taskId: string, reviewNote: string }): ApiResponsePromise<RecognitionTask> => {
+        return axios.post<ApiResponse<RecognitionTask>>('v1/llm/transactions/recognition_tasks/review.json', {
+            taskId: taskId,
+            reviewNote: reviewNote
+        });
+    },
+    undoRecognitionTaskImport: ({ taskId }: { taskId: string }): ApiResponsePromise<RecognitionTask> => {
+        return axios.post<ApiResponse<RecognitionTask>>('v1/llm/transactions/recognition_tasks/undo_import.json', {
+            taskId: taskId
+        });
+    },
+    deleteRecognitionTask: ({ taskId }: { taskId: string }): ApiResponsePromise<boolean> => {
+        return axios.post<ApiResponse<boolean>>('v1/llm/transactions/recognition_tasks/delete.json', {
+            taskId: taskId
+        });
     },
     getLatestExchangeRates: (param: { ignoreError?: boolean }): ApiResponsePromise<LatestExchangeRateResponse> => {
         return axios.get<ApiResponse<LatestExchangeRateResponse>>('v1/exchange_rates/latest.json', {

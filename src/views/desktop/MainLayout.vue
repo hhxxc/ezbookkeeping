@@ -145,6 +145,12 @@
                             <v-icon :icon="mdiCamera" size="24" />
                             <v-tooltip activator="parent">{{ tt('AI Image Recognition') }}</v-tooltip>
                         </v-btn>
+                        <v-btn color="primary" variant="text" class="me-2" :icon="true"
+                               v-if="aiEntryState === 'ok'"
+                               @click="openRecognitionTasks">
+                            <v-icon :icon="mdiHistory" size="24" />
+                            <v-tooltip activator="parent">{{ tt('Recognition Tasks') }}</v-tooltip>
+                        </v-btn>
                         <v-btn color="warning" variant="text" class="me-2" :icon="true"
                                v-else-if="aiEntryState === 'load-failed'"
                                @click="openAIEntryDiagnosticDialog">
@@ -214,6 +220,7 @@
 
         <switch-to-mobile-dialog v-model:show="showMobileQrCode" />
         <a-i-image-recognition-dialog ref="aiImageRecognitionDialog" />
+        <recognition-tasks-dialog ref="recognitionTasksDialog" />
 
         <v-dialog v-model="showAIEntryDiagnosticDialog" max-width="520">
             <v-card>
@@ -262,6 +269,7 @@
 <script setup lang="ts">
 import SnackBar from '@/components/desktop/SnackBar.vue';
 import AIImageRecognitionDialog from '@/views/desktop/transactions/list/dialogs/AIImageRecognitionDialog.vue';
+import RecognitionTasksDialog from '@/views/desktop/transactions/list/dialogs/RecognitionTasksDialog.vue';
 
 import { ref, computed, onMounted, useTemplateRef } from 'vue';
 
@@ -318,11 +326,13 @@ import {
     mdiLockOutline,
     mdiLogout,
     mdiCamera,
+    mdiHistory,
     mdiAlertCircleOutline
 } from '@mdi/js';
 
 type SnackBarType = InstanceType<typeof SnackBar>;
 type AIImageRecognitionDialogType = InstanceType<typeof AIImageRecognitionDialog>;
+type RecognitionTasksDialogType = InstanceType<typeof RecognitionTasksDialog>;
 
 const display = useDisplay();
 const theme = useTheme();
@@ -338,6 +348,7 @@ const desktopPageStore = useDesktopPageStore();
 
 const snackbar = useTemplateRef<SnackBarType>('snackbar');
 const aiImageRecognitionDialog = useTemplateRef<AIImageRecognitionDialogType>('aiImageRecognitionDialog');
+const recognitionTasksDialog = useTemplateRef<RecognitionTasksDialogType>('recognitionTasksDialog');
 
 const logouting = ref<boolean>(false);
 const wakeOnLanSending = ref<boolean>(false);
@@ -471,6 +482,10 @@ onMounted(() => {
     refreshAIEntryState();
     retryAIEntryLoad();
 });
+
+function openRecognitionTasks(): void {
+    recognitionTasksDialog.value?.open();
+}
 
 function openAIImageRecognition(): void {
     aiImageRecognitionDialog.value?.open().then((results: RecognizedReceiptImageResponses) => {
