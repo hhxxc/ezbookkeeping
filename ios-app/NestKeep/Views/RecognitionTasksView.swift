@@ -48,6 +48,8 @@ struct RecognitionTasksView: View {
             .sheet(item: $reviewingTask) { task in
                 AIReceiptView(initialResults: task.transactions ?? [], onClose: {
                     reviewingTask = nil
+                }, onAdded: { count in
+                    center.markImported(taskId: task.taskId, count: count)
                 })
             }
         }
@@ -95,10 +97,14 @@ struct RecognitionTasksView: View {
 
                 Spacer(minLength: 0)
 
-                if task.isCompleted {
+                if task.isCompleted && center.importedCount(for: task.taskId) == 0 {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.secondary)
+                } else if task.isCompleted {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 15))
+                        .foregroundColor(Theme.brand)
                 } else if !task.isActive {
                     Button {
                         Task { await center.delete(task) }
@@ -129,9 +135,20 @@ struct RecognitionTasksView: View {
                 }
             } else if task.isCompleted {
                 let count = task.transactionCount ?? task.transactions?.count ?? 0
-                Text("已识别 \(count) 笔交易，点开查看并入账")
-                    .font(.system(size: 13))
+                let imported = center.importedCount(for: task.taskId)
+                if imported > 0 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13))
+                        Text("已入账 \(imported) 笔")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
                     .foregroundColor(Theme.brand)
+                } else {
+                    Text("已识别 \(count) 笔交易，点开查看并入账")
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.brand)
+                }
             } else {
                 Text(task.errorMessage?.isEmpty == false ? task.errorMessage! : "识别失败，请重试")
                     .font(.system(size: 13))
@@ -145,7 +162,7 @@ struct RecognitionTasksView: View {
         .cornerRadius(14)
         .contentShape(Rectangle())
         .onTapGesture {
-            if task.isCompleted {
+            if task.isCompleted && center.importedCount(for: task.taskId) == 0 {
                 reviewingTask = task
             }
         }
@@ -190,7 +207,9 @@ struct RecognitionTasksView: View {
 
     private func openDeepLinkedTaskIfReady() {
         if let task = center.consumePendingDeepLinkIfReady() {
-            reviewingTask = task
+            if center.importedCount(for: task.taskId) == 0 {
+                reviewingTask = task
+            }
         }
     }
 }

@@ -16,10 +16,25 @@ final class RecognitionTaskCenter: ObservableObject {
     /// 最近一次列表/创建的错误提示
     @Published var lastError: String?
     @Published private(set) var isLoading = false
+    /// 已入账的识图任务（taskId → 入账笔数，本地持久化；列表显示「已入账」状态并防重复添加）
+    @Published private(set) var importedCounts: [String: Int] = [:]
 
     private var pollTask: Task<Void, Never>?
+    private static let importedDefaultsKey = "nestkeep.recognition.importedCounts"
 
-    private init() {}
+    private init() {
+        if let saved = UserDefaults.standard.dictionary(forKey: Self.importedDefaultsKey) {
+            var counts: [String: Int] = [:]
+            for (key, value) in saved {
+                if let number = value as? NSNumber {
+                    counts[key] = number.intValue
+                } else if let intValue = value as? Int {
+                    counts[key] = intValue
+                }
+            }
+            importedCounts = counts
+        }
+    }
 
     var activeCount: Int {
         tasks.filter { $0.isActive }.count
@@ -95,9 +110,27 @@ final class RecognitionTaskCenter: ObservableObject {
         do {
             _ = try await RecognitionTaskService.delete(taskId: task.taskId)
             tasks.removeAll { $0.taskId == task.taskId }
+            importedCounts.removeValue(forKey: task.taskId)
+            persistImportedCounts()
         } catch {
             lastError = Self.describe(error)
         }
+    }
+
+    /// 标记任务已入账（从识别结果确认页成功添加交易后调用）
+    func markImported(taskId: String, count: Int) {
+        guard count > 0 else { return }
+        importedCounts[taskId] = count
+        persistImportedCounts()
+    }
+
+    /// 该任务已入账的笔数（0 表示尚未入账）
+    func importedCount(for taskId: String) -> Int {
+        importedCounts[taskId] ?? 0
+    }
+
+    private func persistImportedCounts() {
+        UserDefaults.standard.set(importedCounts, forKey: Self.importedDefaultsKey)
     }
 
     /// 刷新完成后的任务（深链消费用）

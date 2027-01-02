@@ -474,8 +474,12 @@ struct AIReceiptView: View {
     /// 不用纯 @Environment(\.dismiss)：iOS 15 下 sheet 内还嵌着识别结果的编辑/金额 sheet 时，
     /// dismiss 的解析目标会退化为「最近一次 presentation」，容易关错层或关两次。
     var onClose: (() -> Void)? = nil
+    /// 成功落库后的回调（携带本次新增笔数），用于把对应识图任务标记为「已入账」
+    var onAdded: ((Int) -> Void)? = nil
     @StateObject private var vm = AIReceiptViewModel()
     @Environment(\.dismiss) private var dismiss
+    /// 落库成功提示（居中显示，短暂停留后再关闭页面）
+    @State private var addedToastText: String? = nil
     /// 关闭防重入：连点「返回」会 dismiss 两次，iOS 15 上同样会把转场卡在中间
     @State private var isClosing = false
     /// 点 ✎ → 打开预填的新增交易页修正
@@ -619,6 +623,23 @@ struct AIReceiptView: View {
             }
             // iOS 15 系统导航栏安全区坑（详见项目记忆）：NavigationView 必须显式 .stack
             .navigationViewStyle(.stack)
+            .overlay(alignment: .center) {
+                if let addedToastText {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                        Text(addedToastText)
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(Color.black.opacity(0.82))
+                    .cornerRadius(14)
+                    .shadow(color: Color.black.opacity(0.18), radius: 10, y: 4)
+                    .allowsHitTesting(false)
+                }
+            }
             .sheet(item: $editing, onDismiss: {
                 // 编辑页保存成功（onSaved 回调里已记下目标）→ 从结果列表移除该条
                 guard let target = editRemoveTarget else { return }
@@ -710,15 +731,36 @@ struct AIReceiptView: View {
         }
     }
 
-    /// 底部批量确认栏：默认全部添加，一键落库，全部成功后自动返回
+    /// 底部批量确认栏：默认全部添加，一键落库，全部成功后显示成功提示并自动返回
     private var confirmBar: some View {
         VStack(spacing: 8) {
+            if let error = vm.error, !error.isEmpty, !vm.isAdding {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundColor(Theme.expense)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity)
+                    .background(Theme.expense.opacity(0.08))
+                    .cornerRadius(10)
+                    .padding(.horizontal, 16)
+            }
             Button {
                 Task {
                     let added = await vm.addSelected()
+                    if added > 0 {
+                        onAdded?(added)
+                    }
                     if added > 0 && vm.results.isEmpty {
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
-                        closePage()
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            addedToastText = "已添加 \(added) 笔交易"
+                        }
+                        // 成功提示停留约 1.1 秒再收起，避免一闪而过看不出结果
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
+                            closePage()
+                        }
                     }
                 }
             } label: {

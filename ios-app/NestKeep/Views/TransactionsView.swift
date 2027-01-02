@@ -1607,9 +1607,16 @@ struct TransactionsView: View {
                                     .foregroundColor(Theme.brand)
                                     .frame(width: 34, alignment: .trailing)
                             } else if task.isCompleted {
-                                Text("已识别 \(task.transactionCount ?? task.transactions?.count ?? 0) 笔")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(Theme.brand)
+                                let imported = taskCenter.importedCount(for: task.taskId)
+                                if imported > 0 {
+                                    Text("已入账 \(imported) 笔")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(Theme.brand)
+                                } else {
+                                    Text("已识别 \(task.transactionCount ?? task.transactions?.count ?? 0) 笔")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(Theme.brand)
+                                }
                             } else {
                                 Text("识别失败")
                                     .font(.system(size: 11, weight: .medium))
