@@ -18,8 +18,14 @@ final class RecognitionTaskCenter: ObservableObject {
     @Published private(set) var isLoading = false
     /// 已入账的识图任务（taskId → 入账笔数，本地持久化；列表显示「已入账」状态并防重复添加）
     @Published private(set) var importedCounts: [String: Int] = [:]
+    /// 自动入账的提示文案（taskId → 失败/部分失败说明），成功不显示
+    @Published private(set) var autoImportNotes: [String: String] = [:]
 
     private var pollTask: Task<Void, Never>?
+    /// 正在自动入账的任务 id（防重复并发提交）
+    private var autoImportingIds: Set<String> = []
+    /// 自动入账失败过的任务 id（不再自动重试，避免死循环；点开可手动入账）
+    private var autoImportFailedIds: Set<String> = []
     private static let importedDefaultsKey = "nestkeep.recognition.importedCounts"
 
     private init() {
@@ -143,6 +149,7 @@ final class RecognitionTaskCenter: ObservableObject {
             tasks = latest
             mergeImportedCounts(from: latest)
             lastError = nil
+            processAutoImports(latest)
             if latest.contains(where: { $0.isActive }) {
                 startPollingIfNeeded()
             } else {
@@ -241,12 +248,187 @@ final class RecognitionTaskCenter: ObservableObject {
             tasks = latest
             mergeImportedCounts(from: latest)
             lastError = nil
+            processAutoImports(latest)
             if !latest.contains(where: { $0.isActive }) {
                 stopPolling()
             }
         } catch {
             // 轮询失败保持网络抖动容错，下个周期再试；不清空已有列表
         }
+    }
+
+    // MARK: - 识别完成后自动入账
+
+    /// 任务是否正在自动入账（列表显示「自动入账中…」）
+    func isAutoImporting(_ taskId: String) -> Bool {
+        autoImportingIds.contains(taskId)
+    }
+
+    /// 扫描已完成但未入账的任务，自动创建交易（不再需要手动点「确认添加」）
+    private func processAutoImports(_ latest: [RecognitionTask]) {
+        for task in latest where task.isCompleted {
+            let taskId = task.taskId
+            guard task.imported != true,
+                  importedCounts[taskId] == nil,
+                  !autoImportingIds.contains(taskId),
+                  !autoImportFailedIds.contains(taskId),
+                  let transactions = task.transactions, !transactions.isEmpty else { continue }
+
+            autoImportingIds.insert(taskId)
+            Task { @MainActor in
+                await self.autoImport(taskId: taskId, transactions: transactions)
+                self.autoImportingIds.remove(taskId)
+            }
+        }
+    }
+
+    private struct AutoImportOutcome: Sendable {
+        let item: ReceiptRecognizer.Recognized
+        let created: Transaction?
+        let error: String?
+    }
+
+    private func autoImport(taskId: String, transactions: [ReceiptRecognizer.Recognized]) async {
+        let accounts = (try? await AppDataStore.shared.getAccounts()) ?? []
+        let categories = (try? await AppDataStore.shared.getCategories()) ?? []
+
+        let prepared: [(item: ReceiptRecognizer.Recognized, categoryId: String, sourceAccountId: String, destinationAccountId: String?)] = transactions.map { item in
+            let source = Self.resolveAccountId(item.sourceAccountId, accounts: accounts)
+            let destination = item.transactionType == .transfer
+                ? Self.resolveDestinationAccountId(source: source, destination: item.destinationAccountId, accounts: accounts)
+                : nil
+            return (item, Self.resolveCategoryId(item, categories: categories), source, destination)
+        }
+
+        let outcomes: [AutoImportOutcome] = await withTaskGroup(of: AutoImportOutcome.self) { group in
+            for p in prepared {
+                group.addTask {
+                    await Self.createTransaction(item: p.item,
+                                                 categoryId: p.categoryId,
+                                                 sourceAccountId: p.sourceAccountId,
+                                                 destinationAccountId: p.destinationAccountId)
+                }
+            }
+            var result: [AutoImportOutcome] = []
+            for await outcome in group {
+                result.append(outcome)
+            }
+            return result
+        }
+
+        let succeeded = outcomes.filter { $0.created != nil }
+        let failed = outcomes.filter { $0.created == nil }
+
+        guard !succeeded.isEmpty else {
+            let message = failed.first?.error ?? "自动入账失败"
+            autoImportFailedIds.insert(taskId)
+            autoImportNotes[taskId] = "自动入账失败：\(message)（点开可手动入账）"
+            return
+        }
+
+        let createdItems = succeeded.compactMap { $0.created }
+        // 本地优先：先把已创建的交易注入本机副本，首页立即刷新，随后后台整月同步兜底
+        LocalLedgerStore.shared.insertTransactions(createdItems)
+        NotificationCenter.default.post(
+            name: .transactionsChanged,
+            object: nil,
+            userInfo: [Notification.Name.transactionsChangedAddedKey: createdItems]
+        )
+
+        markImported(taskId: taskId,
+                     count: createdItems.count,
+                     transactions: succeeded.map { $0.item },
+                     transactionIds: createdItems.map { $0.id })
+
+        if !failed.isEmpty {
+            autoImportNotes[taskId] = "已自动入账 \(createdItems.count) 笔，\(failed.count) 笔保存失败"
+        }
+    }
+
+    private nonisolated static func createTransaction(item: ReceiptRecognizer.Recognized,
+                                                      categoryId: String,
+                                                      sourceAccountId: String,
+                                                      destinationAccountId: String?) async -> AutoImportOutcome {
+        let time = item.time ?? Int64(Date().timeIntervalSince1970)
+        let date = Date(timeIntervalSince1970: TimeInterval(time))
+        let tz = TimeZone.current
+        let isTransfer = item.transactionType == .transfer
+        let req = TransactionCreateRequest(
+            type: item.type,
+            categoryId: categoryId,
+            time: time,
+            utcOffset: tz.secondsFromGMT(for: date) / 60,
+            sourceAccountId: sourceAccountId,
+            destinationAccountId: isTransfer ? destinationAccountId : nil,
+            sourceAmount: item.sourceAmount ?? item.destinationAmount ?? 0,
+            destinationAmount: isTransfer ? (item.destinationAmount ?? item.sourceAmount) : nil,
+            comment: item.comment,
+            tagIds: item.tagIds ?? [],
+            pictureIds: [],
+            geoLocation: nil,
+            clientSessionId: UUID().uuidString
+        )
+        do {
+            let created: Transaction = try await APIClient.shared.request(
+                "/api/v1/transactions/add.json", method: .POST, body: req
+            )
+            return AutoImportOutcome(item: item, created: created, error: nil)
+        } catch {
+            return AutoImportOutcome(
+                item: item,
+                created: nil,
+                error: (error as? APIError)?.errorDescription ?? error.localizedDescription
+            )
+        }
+    }
+
+    // MARK: - 分类/账户兜底解析（口径与 AIReceiptView 手动入账一致）
+
+    private static func categoryType(for type: TransactionType) -> TransactionCategoryType? {
+        switch type {
+        case .income: return .income
+        case .expense: return .expense
+        case .transfer: return .transfer
+        case .modifyBalance: return nil
+        }
+    }
+
+    private static func usableCategory(_ id: String?, type: TransactionType, categories: [TransactionCategory]) -> Bool {
+        guard let id = id, !id.isEmpty, let wantType = categoryType(for: type) else { return false }
+        for c in categories {
+            guard c.hidden != true, let subs = c.subCategories else { continue }
+            if let hit = subs.first(where: { $0.id == id && $0.hidden != true }) {
+                return hit.type == wantType.rawValue
+            }
+        }
+        return false
+    }
+
+    private static func defaultCategoryId(for type: TransactionType, categories: [TransactionCategory]) -> String? {
+        guard let wantType = categoryType(for: type) else { return "0" }
+        guard let first = categories.first(where: { $0.type == wantType.rawValue && $0.hidden != true }) else { return nil }
+        let subs = (first.subCategories ?? []).filter { $0.hidden != true }
+        return subs.first?.id ?? first.id
+    }
+
+    private static func resolveCategoryId(_ item: ReceiptRecognizer.Recognized, categories: [TransactionCategory]) -> String {
+        if item.transactionType == .modifyBalance { return "0" }
+        if usableCategory(item.categoryId, type: item.transactionType, categories: categories) {
+            return item.categoryId ?? ""
+        }
+        return defaultCategoryId(for: item.transactionType, categories: categories) ?? ""
+    }
+
+    private static func resolveAccountId(_ id: String?, accounts: [Account]) -> String {
+        if let id = id, !id.isEmpty, accounts.contains(where: { $0.id == id }) { return id }
+        return accounts.first?.id ?? ""
+    }
+
+    private static func resolveDestinationAccountId(source: String?, destination: String?, accounts: [Account]) -> String? {
+        if let d = destination, !d.isEmpty, d != source, accounts.contains(where: { $0.id == d }) {
+            return d
+        }
+        return accounts.first(where: { $0.id != source })?.id
     }
 
     private func stopPolling() {

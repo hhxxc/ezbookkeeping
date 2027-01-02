@@ -1609,8 +1609,12 @@ struct TransactionsView: View {
                             } else if task.isCompleted {
                                 let imported = taskCenter.importedCount(for: task.taskId)
                                 if imported > 0 {
-                                    Text("已入账 \(imported) 笔")
+                                    Text("已自动入账 \(imported) 笔")
                                         .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(Theme.brand)
+                                } else if taskCenter.isAutoImporting(task.taskId) {
+                                    Text("自动入账中…")
+                                        .font(.system(size: 11, weight: .medium))
                                         .foregroundColor(Theme.brand)
                                 } else {
                                     Text("已识别 \(task.transactionCount ?? task.transactions?.count ?? 0) 笔")

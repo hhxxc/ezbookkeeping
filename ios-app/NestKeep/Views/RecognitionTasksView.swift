@@ -140,13 +140,32 @@ struct RecognitionTasksView: View {
                 let count = task.transactionCount ?? task.transactions?.count ?? 0
                 let imported = center.importedCount(for: task.taskId)
                 if imported > 0 {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 13))
-                        Text("已入账 \(imported) 笔")
-                            .font(.system(size: 13, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 13))
+                            Text("已自动入账 \(imported) 笔")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundColor(Theme.brand)
+                        if let note = center.autoImportNotes[task.taskId], !note.isEmpty {
+                            Text(note)
+                                .font(.system(size: 12))
+                                .foregroundColor(Theme.expense)
+                        }
                     }
-                    .foregroundColor(Theme.brand)
+                } else if center.isAutoImporting(task.taskId) {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .scaleEffect(0.7)
+                        Text("已识别 \(count) 笔，正在自动入账…")
+                            .font(.system(size: 13))
+                            .foregroundColor(Theme.brand)
+                    }
+                } else if let note = center.autoImportNotes[task.taskId], !note.isEmpty {
+                    Text(note)
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.expense)
                 } else {
                     Text("已识别 \(count) 笔交易，点开查看并入账")
                         .font(.system(size: 13))

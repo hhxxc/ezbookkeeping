@@ -213,6 +213,8 @@ struct MainTabView: View {
             if phase == .active {
                 // 切回前台第一时间补扫新截图（优先级最高，不排在网络刷新之后）
                 screenshotWatcher.requestScan()
+                // 后台期间完成的任务回前台立即刷新并自动入账
+                Task { await taskCenter.refresh() }
                 Task { await ServerSettings.shared.refreshIfNeeded() }
                 Task { await UpdateStore.shared.autoCheckIfNeeded() }
                 // iOS 15 兜底自愈：若上一次 modal 转场被打断（表现为整页点不动、只能杀 App），
