@@ -1117,7 +1117,7 @@ struct TransactionsView: View {
                 }
                 ScrollView {
                     VStack(spacing: 0) {
-                        // 首页只留总览卡片区：汇总卡 + 日期范围卡 + AI 识图入口。
+                        // 首页只留总览卡片区：汇总卡 + 快捷操作行 + 日期范围卡。
                     // 账单列表（搜索/日分组/左滑操作）整体移入 BillListPageView，点汇总卡推入。
                     // 用 ScrollView+VStack 自控间距：insetGrouped List 首组顶部有 ~30pt 系统默认
                     // 留白（iOS 15 无 listSectionSpacing，收不掉），导致顶栏与汇总卡间隙过大。
@@ -1133,59 +1133,37 @@ struct TransactionsView: View {
                             // 点汇总卡 → 原生 push 账单列表页（内部的小按钮如隐藏金额/换背景不受影响）
                             .onTapGesture { openListPage() }
                             .padding(.top, 8)
-                            .padding(.bottom, 12)
+                            .padding(.bottom, 10)
                             // 首拉占位：真实布局 + 灰色占位条（数据到达原地变真，无跳动）
                             .redacted(reason: firstLoading ? .placeholder : [])
                             .allowsHitTesting(!firstLoading)
 
-                        // 检索框（首页入口）：样式与账单列表页搜索框一致，
-                        // 点击推入列表页并自动聚焦搜索框，不直接在首页输入。
-                        // 用内联 NavigationLink 直接 push，不再走 Button+隐藏 isActive 链接
-                        // （该写法在 iOS 15 会卡在“已激活”状态，点击手势正常但页面推不进——
-                        // 同区间行/年度分析入口修复）。
-                        NavigationLink(destination: BillListPageView(vm: vm,
-                            onEdit: { editing = $0 },
-                            onDuplicate: { duplicating = $0 },
-                            onDetail: { detail = $0 },
-                            focusSearchOnAppear: true)) {
-                            HStack(spacing: 8) {
-                                // 自绘放大镜 17pt（等效原 SF 14pt 字形约 13pt）
-                                Image.homeIcon("fn-search", size: 17)
-                                    .foregroundColor(.secondary)
-                                Text("搜索备注 / 金额 / 分类 / 账户")
-                                    .font(.system(size: 15))
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(HomePalette.card)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.bottom, 12)
+                        // 快捷操作一行：搜索 / AI 识图 / 语音记账（三等分小卡）
+                        // 历史教训：搜索条独占一行 + 两张入口卡再占一行，白占 ~110pt 高度，
+                        // 把末尾内容顶出屏幕（用户反馈「看不全」）；合并成一行后整页收进一屏。
+                        quickActionRow
+                            .padding(.top, 10)
 
                         periodCard
                             .redacted(reason: firstLoading ? .placeholder : [])
                             .allowsHitTesting(!firstLoading)
-
-                        // AI 识图/语音入口常驻：不再依赖 server_settings 开关门控——
-                        // 开关拉取失败（隧道未就绪等）会导致入口整场消失，反复修不好；
-                        // 后端未开启时点进去会收到明确报错，比入口凭空消失更可理解。
-                        // 两入口并排一行（原两张全宽卡纵向堆叠把语音卡压到底栏下）
-                        aiEntryRow
                             .padding(.top, 12)
 
-                        taskOverviewCard
-                            .padding(.top, 10)
+                        // 识图任务卡只在「有任务」时出现：没任务时它只是一张说明卡，
+                        // 白占 ~100pt 高度，把下面内容又顶出屏；有任务时才是有用的进度面板。
+                        if !taskCenter.tasks.isEmpty {
+                            taskOverviewCard
+                                .padding(.top, 12)
+                        }
                     }
                     // 首拉结束时的 un-redact 用轻动画过渡（布局不变，只有占位条→真内容）
                     .animation(.easeOut(duration: 0.3), value: vm.hasLoadedOnce)
                     .padding(.horizontal, 17)
+                    // 末尾留白 = 底栏高度 + 底部安全区 + 呼吸空间 + 悬浮刷新按钮占位。
                     // iOS 15：MainTabView 的 safeAreaInset 穿不透 NavigationView，
-                    // 内容末尾自行留出「底栏高度 + 底部安全区 + 呼吸空间」，
-                    // 否则最后一张卡（AI 识图/语音入口）会被底栏盖住
-                    .padding(.bottom, tabBarInset + ScreenMetrics.bottomSafeInset + 16)
+                    // 内容末尾必须自行留出底栏高度，否则最后一张卡会被底栏盖住；
+                    // 再加上悬浮刷新按钮那一块，避免它压在卡片上点不到
+                    .padding(.bottom, tabBarInset + ScreenMetrics.bottomSafeInset + 16 + 54)
                     // 隐藏右侧滚动指示条（iOS 15 上 UIScrollView.appearance 不生效，
                     // 通过 overlay 视图的响应链向上找到所属 UIScrollView 直接关闭）
                     // allowsHitTesting(false)：overlay 视图绝不能参与命中测试，否则页面点不动
@@ -1206,14 +1184,16 @@ struct TransactionsView: View {
                             Task { await vm.syncNow() }
                         } label: {
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 18, weight: .semibold))
+                                .font(.system(size: 17, weight: .semibold))
                                 .foregroundColor(.white)
                                 .rotationEffect(.degrees(refreshSpinning ? 360 : 0))
-                                .frame(width: 46, height: 46)
+                                .frame(width: 44, height: 44)
+                                // 阴影压轻一档：与底栏加号同色的实心圆已经够抢眼，
+                                // 投影再重就成了页面上唯一的视觉噪音
                                 .background(
                                     Circle()
                                         .fill(Theme.brand)
-                                        .shadow(color: Theme.brand.opacity(0.35), radius: 8, x: 0, y: 4)
+                                        .shadow(color: Theme.brand.opacity(0.24), radius: 6, x: 0, y: 3)
                                 )
                                 .contentShape(Circle())
                         }
@@ -1397,10 +1377,12 @@ struct TransactionsView: View {
             .foregroundColor(HomePalette.ink)
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
-            .background(.ultraThinMaterial)
+            // 胶囊底改用卡片白 + 发丝描边：与下方卡片同一套视觉语言
+            //（毛玻璃在浅灰页面底上发灰显脏，跟白色卡片不是一家）
+            .background(HomePalette.card)
             .clipShape(Capsule())
             .overlay(
-                Capsule().strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
             )
 
             Spacer()
@@ -1442,7 +1424,10 @@ struct TransactionsView: View {
                     .foregroundColor(taskCenter.activeCount > 0 ? Theme.brand : HomePalette.ink)
                     .frame(width: 34, height: 34)
                     .background(
-                        Circle().fill(taskCenter.activeCount > 0 ? Theme.brand.opacity(0.14) : Color.primary.opacity(0.05))
+                        // 圆角方块（与卡片圆角同一家族），不用圆形：
+                        // 圆形按钮套圆形图标在顶栏一排里显得散、像拼凑
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(taskCenter.activeCount > 0 ? Theme.brand.opacity(0.14) : Color.primary.opacity(0.05))
                     )
                 if taskCenter.activeCount > 0 {
                     Text("\(taskCenter.activeCount)")
@@ -1466,7 +1451,7 @@ struct TransactionsView: View {
                 .foregroundColor(active ? Theme.brand : HomePalette.ink)
                 .frame(width: 34, height: 34)
                 .background(
-                    Circle()
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(active ? Theme.brand.opacity(0.14) : Color.primary.opacity(0.05))
                 )
         }
@@ -1499,7 +1484,7 @@ struct TransactionsView: View {
             .foregroundColor(syncTint)
             .frame(width: 34, height: 34)
             .background(
-                Circle()
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(spinActive
                           ? Theme.brand.opacity(0.14)
                           : (vm.syncFailed ? Color.orange.opacity(0.16) : Color.primary.opacity(0.05)))
@@ -1540,22 +1525,45 @@ struct TransactionsView: View {
         }
     }
 
-    /// AI 识图 / 语音记账入口：一行两条横向紧凑按钮。
-    /// 历史教训：两张「图标在上+标题副标题在下」的竖排卡高 ~106pt，
-    /// 把整页撑超一屏，底部入口被 tabbar 压住显示不全；
-    /// 压缩为「图标徽章 + 标题同行」的 48pt 矮条后整页收进一屏
-    private var aiEntryRow: some View {
-        HStack(spacing: 12) {
-            entryButton(title: "AI 识图", icon: "fn-ai-scan") {
+    /// 快捷操作行：搜索 / AI 识图 / 语音记账，三等分小卡并排一行。
+    /// 历史教训：搜索条独占一行 + 两张入口卡再占一行，白占 ~110pt 高度，
+    /// 把末尾内容顶出屏幕（用户反馈「看不全」）；合并成一行后整页收进一屏。
+    private var quickActionRow: some View {
+        HStack(spacing: 10) {
+            // 搜索：推入账单列表页并自动聚焦搜索框，不直接在首页输入。
+            // 用内联 NavigationLink 直接 push，不再走 Button+隐藏 isActive 链接
+            // （该写法在 iOS 15 会卡在“已激活”状态，点击手势正常但页面推不进——
+            // 同区间行/年度分析入口修复）。
+            NavigationLink(destination: BillListPageView(vm: vm,
+                onEdit: { editing = $0 },
+                onDuplicate: { duplicating = $0 },
+                onDetail: { detail = $0 },
+                focusSearchOnAppear: true)) {
+                quickActionTile(title: "搜索", icon: "fn-search")
+            }
+            .buttonStyle(.plain)
+
+            // AI 识图/语音入口常驻：不再依赖 server_settings 开关门控——
+            // 开关拉取失败（隧道未就绪等）会导致入口整场消失，反复修不好；
+            // 后端未开启时点进去会收到明确报错，比入口凭空消失更可理解。
+            Button {
                 taskCenter.pickAndEnqueue()
+            } label: {
+                quickActionTile(title: "AI 识图", icon: "fn-ai-scan")
             }
-            entryButton(title: "语音记账", icon: "fn-voice") {
+            .buttonStyle(.plain)
+
+            Button {
                 voiceFlow.start()
+            } label: {
+                quickActionTile(title: "语音记账", icon: "fn-voice")
             }
+            .buttonStyle(.plain)
         }
     }
 
-    /// 首页「识图任务」卡片：常驻显示任务列表入口与最近任务进度，避免入口太隐蔽
+    /// 首页「识图任务」卡片：仅在「有任务」时显示（首页 body 处加了条件），
+    /// 展示任务列表入口与最近任务进度，避免入口太隐蔽
     private var taskOverviewCard: some View {
         Button {
             taskCenter.openList()
@@ -1581,54 +1589,49 @@ struct TransactionsView: View {
                         .foregroundColor(.secondary)
                 }
 
-                if taskCenter.tasks.isEmpty {
-                    Text("截图后回到巢记会自动创建识图任务，识别进度和结果都在这里查看")
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    ForEach(Array(taskCenter.tasks.prefix(2)), id: \.taskId) { task in
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(taskColor(task))
-                                .frame(width: 7, height: 7)
-                            Text(taskSourceTitle(task.source))
-                                .font(.system(size: 12))
-                                .foregroundColor(HomePalette.ink)
-                            Spacer(minLength: 0)
-                            if task.isActive {
-                                ProgressView(value: Double(task.progress), total: 100)
-                                    .progressViewStyle(.linear)
-                                    .tint(Theme.brand)
-                                    .frame(width: 72)
-                                Text("\(task.progress)%")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .monospacedDigit()
+                // 这张卡只在「有任务」时渲染（首页 body 处已加条件），
+                // 无任务时的空态说明整段省掉——它只是说明，白占一张卡的高度
+                ForEach(Array(taskCenter.tasks.prefix(2)), id: \.taskId) { task in
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(taskColor(task))
+                            .frame(width: 7, height: 7)
+                        Text(taskSourceTitle(task.source))
+                            .font(.system(size: 12))
+                            .foregroundColor(HomePalette.ink)
+                        Spacer(minLength: 0)
+                        if task.isActive {
+                            ProgressView(value: Double(task.progress), total: 100)
+                                .progressViewStyle(.linear)
+                                .tint(Theme.brand)
+                                .frame(width: 72)
+                            Text("\(task.progress)%")
+                                .font(.system(size: 11, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundColor(Theme.brand)
+                                .frame(width: 34, alignment: .trailing)
+                        } else if task.isCompleted {
+                            let imported = taskCenter.importedCount(for: task.taskId)
+                            if imported > 0 {
+                                Text("已自动入账 \(imported) 笔")
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(Theme.brand)
-                                    .frame(width: 34, alignment: .trailing)
-                            } else if task.isCompleted {
-                                let imported = taskCenter.importedCount(for: task.taskId)
-                                if imported > 0 {
-                                    Text("已自动入账 \(imported) 笔")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(Theme.brand)
-                                } else if taskCenter.isAutoImporting(task.taskId) {
-                                    Text("自动入账中…")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundColor(Theme.brand)
-                                } else {
-                                    Text("已识别 \(task.transactionCount ?? task.transactions?.count ?? 0) 笔")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundColor(Theme.brand)
-                                }
-                            } else {
-                                Text("识别失败")
+                            } else if taskCenter.isAutoImporting(task.taskId) {
+                                Text("自动入账中…")
                                     .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(Theme.expense)
+                                    .foregroundColor(Theme.brand)
+                            } else {
+                                Text("已识别 \(task.transactionCount ?? task.transactions?.count ?? 0) 笔")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(Theme.brand)
                             }
+                        } else {
+                            Text("识别失败")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(Theme.expense)
                         }
                     }
-                }
+                    }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 11)
@@ -1654,30 +1657,28 @@ struct TransactionsView: View {
         }
     }
 
-    /// 紧凑入口按钮：图标徽章 + 标题横向排布，宽度对半分
-    private func entryButton(title: String, icon: String,
-                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                // 自绘矢量图标 18pt 落在 30pt 徽章内（徽章留白 6pt 四边）
-                Image.homeIcon(icon, size: 18)
-                    .foregroundColor(Theme.brand)
-                    .frame(width: 30, height: 30)
-                    .background(Theme.brand.opacity(0.13))
-                    .cornerRadius(9)
-                Text(title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(HomePalette.ink)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity)
-            .background(HomePalette.card)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .contentShape(Rectangle())
+    /// 快捷操作小卡：图标徽章 + 标题同行，三等分宽度共用一张卡底
+    private func quickActionTile(title: String, icon: String) -> some View {
+        HStack(spacing: 6) {
+            // 自绘矢量图标 16pt 落在 26pt 徽章内（徽章留白 5pt 四边）
+            Image.homeIcon(icon, size: 16)
+                .foregroundColor(Theme.brand)
+                .frame(width: 26, height: 26)
+                .background(Theme.brand.opacity(0.13))
+                .cornerRadius(8)
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(HomePalette.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(HomePalette.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(Rectangle())
     }
 
     // MARK: - 汇总卡（对齐 Web `.home-summary-card`）
@@ -1703,41 +1704,48 @@ struct TransactionsView: View {
             // 否则行尾的眼睛按钮会被它整个盖住（点不到也看不见）
             HStack(spacing: 8) {
                 Text(vm.summaryMonthTitle)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(primaryText)
+                // 「支出」徽标：白底 + 支出红字（图片卡上也一眼分得清收支）
                 Text("支出")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(hasBG ? .white : HomePalette.expense)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 2)
-                    .background(hasBG ? Color.white.opacity(0.22) : HomePalette.expenseBg)
-                    .cornerRadius(8)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(HomePalette.expense)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(hasBG ? Color.white.opacity(0.92) : HomePalette.expenseBg)
+                    .cornerRadius(7)
                 Spacer()
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) { vm.hideAmounts.toggle() }
                 } label: {
                     // 自绘眼睛 18pt：睁眼=实心瞳孔 + 线性眼睑；闭眼=眼睑在斜线处真断开
+                    // 底板与右上角「换背景图」按钮同款（30×30 深色圆角方块），两枚成对不打架
                     Image.homeIcon(vm.hideAmounts ? "card-eye-off" : "card-eye", size: 18)
-                        .foregroundColor(secondaryText)
+                        .foregroundColor(.white.opacity(0.92))
+                        .frame(width: 30, height: 30)
+                        .background(Color.black.opacity(0.28))
+                        .cornerRadius(8)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.trailing, 32)
-            .padding(.bottom, 6)
+            // trailing 48：给右上角悬浮的「换背景图」按钮（30×30、距边 12，占 12~42pt）让位，
+            // 否则行尾的眼睛按钮会被它整个盖住（点不到也看不见）
+            .padding(.trailing, 48)
+            .padding(.bottom, 4)
 
             // 大支出金额（数字滚动动画：首拉/切月时从旧值平滑滚到新值）
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 TweenAmountText(cents: vm.monthExpenseCents,
                                 hidden: vm.hideAmounts, mask: "＊＊＊＊")
-                    .font(.system(size: 30, weight: .semibold))
+                    .font(.system(size: 26, weight: .semibold))
                     .monospacedDigit()
                     .foregroundColor(primaryText)
                     .minimumScaleFactor(0.55)
                     .lineLimit(1)
                     .modifier(HomeShadow(active: hasBG))
             }
-            .padding(.bottom, 10)
+            .padding(.bottom, 8)
 
             // ③ 当月收入 · 月结余
             HStack(alignment: .top, spacing: 0) {
@@ -1761,11 +1769,11 @@ struct TransactionsView: View {
                 )
                 Spacer(minLength: 0)
             }
-            .padding(.top, 12)
+            .padding(.top, 10)
         }
         .padding(.horizontal, 18)
-        .padding(.top, 16)
-        .padding(.bottom, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             ZStack {
@@ -1777,9 +1785,14 @@ struct TransactionsView: View {
                     } placeholder: {
                         Color.clear
                     }
-                    // 图片上再压一层中性蒙层，保证白字可读（不使用主色渐变，
-                    // 以免与 Web 的「原图 + 白字」观感不符）
-                    Color.black.opacity(0.28)
+                    // 图片上压一层「上深下浅」的中性渐变蒙层（不是主色渐变，保持「原图 + 白字」观感）：
+                    // 海面/天空这类亮部用平铺黑纱压不住，白字会糊在亮处糊成一片；
+                    // 渐变让标题行（靠上）最清晰、金额行次之、底部指标行最弱
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.34), Color.black.opacity(0.12)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 case .preset(let preset):
                     // 内置预设自设计为白字可读，不再叠加压暗蒙层
                     PresetBackgroundView(preset: preset)
@@ -1802,16 +1815,16 @@ struct TransactionsView: View {
             .buttonStyle(.plain)
             .padding(12)
         }
-        .shadow(color: Color.black.opacity(HomePalette.isDark ? 0.5 : 0.08), radius: 10, x: 0, y: 4)
+        .shadow(color: Color.black.opacity(HomePalette.isDark ? 0.32 : 0.06), radius: 8, x: 0, y: 2)
     }
 
-    /// 汇总卡底部指标单元（13pt 标签 / 15pt semibold 数值，与区间行金额同规格）；
+    /// 汇总卡底部指标单元（12pt 标签 / 15pt semibold 数值，与区间行金额同规格）；
     /// 数值走 TweenAmountText 数字滚动，隐藏金额时显示掩码
     private func metricCell(label: String, cents: Int64,
                             valueColor: Color, labelColor: Color, shadow: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
-                .font(.system(size: 13))
+                .font(.system(size: 12))
                 .foregroundColor(labelColor)
                 .modifier(HomeShadow(active: shadow))
             TweenAmountText(cents: cents, hidden: vm.hideAmounts)
@@ -1845,43 +1858,44 @@ struct TransactionsView: View {
                     periodRow(period)
                 }
                 if idx < OverviewPeriod.allCases.count - 1 {
-                    // 58 = 行左 padding 14 + 图标 32 + 间距 12，分隔线与标题文字左缘对齐
-                    Divider().padding(.leading, 58)
+                    // 52 = 行左 padding 14 + 图标 28 + 间距 10，分隔线与标题文字左缘对齐
+                    Divider().padding(.leading, 52)
                 }
             }
         }
         .background(HomePalette.card)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: Color.black.opacity(HomePalette.isDark ? 0.5 : 0.06), radius: 10, x: 0, y: 4)
+        // 卡片阴影统一走设计令牌（0 2px 8px / 6%），与汇总卡同一档，不一卡一个样
+        .shadow(color: Color.black.opacity(HomePalette.isDark ? 0.32 : 0.06), radius: 8, x: 0, y: 2)
     }
 
     private func periodRow(_ period: OverviewPeriod) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Image(systemName: period.icon)
-                .font(.system(size: 17))
+                .font(.system(size: 15))
                 .foregroundColor(period.color)
-                .frame(width: 32, height: 32)
+                .frame(width: 28, height: 28)
                 .background(period.color.opacity(0.14))
-                .cornerRadius(10)
+                .cornerRadius(9)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(period.title)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(HomePalette.ink)
                 Text(verbatim: vm.rangeSubtitle(period))
-                    .font(.system(size: 13))
+                    .font(.system(size: 12))
                     .foregroundColor(HomePalette.secondary)
                     .lineLimit(1)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
             // 右侧收支金额：收入只在有数时显示（大多数日子/区间收入为 0，常驻没有信息量）；
             // 支出常驻（0 也传达「没花」状态）。与汇总卡指标同规格（15 semibold 等宽数字），数字滚动动画
-            VStack(alignment: .trailing, spacing: 3) {
+            VStack(alignment: .trailing, spacing: 2) {
                 if vm.income(for: period) > 0 {
                     TweenAmountText(cents: vm.income(for: period), hidden: vm.hideAmounts)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 13, weight: .medium))
                         .monospacedDigit()
                         .foregroundColor(HomePalette.income)
                         .lineLimit(1)
@@ -1895,11 +1909,13 @@ struct TransactionsView: View {
             .minimumScaleFactor(0.7)
 
             Image(systemName: "chevron.right")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(Color(.tertiaryLabel))
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 8)
+        // 「今天」行淡高亮：一眼知道当前落在哪个区间（每天最常点它）
+        .background(period == .today ? Theme.brand.opacity(0.06) : Color.clear)
         .contentShape(Rectangle())
     }
 
